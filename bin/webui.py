@@ -354,6 +354,9 @@ class H(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         data = self._body()
         if path == "/api/license":
+            if (data.get("secret") or "").strip():
+                self._send(200, lic.activate_offline(data.get("secret")))
+                return
             self._send(200, lic.refresh(True, data.get("key")))
             return
         if path == "/api/list_dbs":

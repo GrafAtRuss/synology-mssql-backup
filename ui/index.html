@@ -56,7 +56,7 @@ pre.log { background:#1e1e1e; color:#d6d6d6; padding:10px; border-radius:4px; ma
 .wiz .actions { display:flex; justify-content:flex-end; gap:8px; padding:12px 16px; background:#f7f8fa; border-top:1px solid var(--line); }
 .wiz .actions .btn { min-width:88px; }
 label { display:block; margin:10px 0 4px; font-weight:600; }
-input, select { width:100%; max-width:460px; height:32px; border:1px solid #cfd4da; border-radius:3px; padding:0 8px; font-size:13px; }
+textarea { width:100%; max-width:460px; border:1px solid #cfd4da; border-radius:3px; padding:6px 8px; font-size:13px; font-family:inherit; }
 .row2 { display:flex; gap:8px; max-width:460px; }
 .row2 input { width:80px; }
 .dbs, .tree { border:1px solid #d0d4da; background:#fff; }
@@ -280,11 +280,14 @@ input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margi
     <div class="inner">
       <label>Серийный номер DSM</label><input id="lic_serial" readonly>
       <label>Лицензионный ключ</label><input id="lic_key" placeholder="APPL-...." autocomplete="off">
+      <div class="hint">Если NAS не открывает сайт, получите секретный код на ип-ермаков.рф: страница «Офлайн-активация», ключ, серийный номер DSM и приложение mssqlbackup.</div>
+      <label>Секретный код</label><textarea id="lic_secret" rows="3" spellcheck="false" placeholder="APPL1...."></textarea>
       <div id="licMsg" class="hint"></div>
-      <div class="hint">Без активации можно создать одно задание. Проверка на ип-ермаков.рф — раз в час. Если сайта нет, уже активированная лицензия сохраняется. В компоненте «Лицензии приложений» ключ должен быть для приложения <b>mssqlbackup</b>.</div>
+      <div class="hint">Без активации можно создать одно задание. Сайт проверяется раз в час. Нет интернета или сайта — уже активированная лицензия сохраняется.</div>
     </div>
     <div class="actions">
       <button class="btn sec" type="button" onclick="closeLicense()">Закрыть</button>
+      <button class="btn sec" type="button" onclick="activateOffline()">Секретный код</button>
       <button class="btn" type="button" onclick="activateLicense()">Активировать</button>
     </div>
   </div>
@@ -382,10 +385,26 @@ function closeLicense(){ document.getElementById("lmask").classList.remove("on")
 function openLicense(){
   document.getElementById("lic_serial").value = lic.serial || "";
   document.getElementById("lic_key").value = "";
+  document.getElementById("lic_secret").value = "";
   const msg = document.getElementById("licMsg");
   msg.className = lic.activated ? "hint" : "err";
   msg.textContent = lic.message || "";
   document.getElementById("lmask").classList.add("on");
+}
+async function activateOffline(){
+  const msg = document.getElementById("licMsg");
+  msg.className = "hint";
+  msg.textContent = "Проверка кода…";
+  try {
+    lic = await api("/api/license", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({secret: document.getElementById("lic_secret").value})});
+    document.getElementById("lic_serial").value = lic.serial || "";
+    msg.className = lic.activated ? "hint" : "err";
+    msg.textContent = lic.message || "";
+    paintLicense();
+  } catch(e) {
+    msg.className = "err";
+    msg.textContent = e.message;
+  }
 }
 async function activateLicense(){
   const msg = document.getElementById("licMsg");

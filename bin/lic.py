@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Лицензия через com_applicenses на ип-ермаков.рф. Серийный номер берётся из DSM."""
-import json, os, ssl, time, urllib.error, urllib.request
+import base64, ctypes, ctypes.util, hashlib, hmac, json, os, ssl, time, urllib.request
 
 VAR = "/var/packages/MSSQLBackup/var"
 STATE = os.path.join(VAR, "license.json")
@@ -8,6 +8,7 @@ APP = "mssqlbackup"
 CHECK_URL = "https://ип-ермаков.рф/index.php?option=com_applicenses&task=activate.check&format=json"
 INTERVAL = 3600
 DENY = {"invalid_key", "revoked", "expired", "app_required", "app_mismatch", "serial_mismatch", "bad_request"}
+SEAL_SECRET = "c4e1a9b27f63d058e1b4a6c9d2f78031a5e6c8b0d4f9172e6a3b8c1d5e0f4a27"
 
 MESSAGES = {
     "activated": "Лицензия активирована",
@@ -20,6 +21,8 @@ MESSAGES = {
     "serial_mismatch": "Ключ уже привязан к другому серийному номеру",
     "bad_request": "Нужны лицензионный ключ и серийный номер DSM",
     "offline": "Сайт лицензий недоступен. Ранее активированная лицензия сохранена",
+    "offline_code": "Лицензия активирована секретным кодом, без связи с сайтом",
+    "bad_code": "Секретный код не подошёл к этому NAS",
     "none": "Лицензия не активирована. Можно создать одно задание",
 }
 
@@ -46,6 +49,114 @@ def dsm_serial():
     except Exception:
         pass
     return ""
+
+
+def _crypto():
+    for name in ("libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so"):
+        try:
+            return ctypes.CDLL(name)
+        except OSError:
+            continue
+    found = ctypes.util.find_library("crypto")
+    if not found:
+        raise RuntimeError("libcrypto не найден")
+    return ctypes.CDLL(found)
+
+
+def _b64url_decode(text):
+    text = text.strip().replace("-", "+").replace("_", "/")
+    text += "=" * ((4 - len(text) % 4) % 4)
+    try:
+        return base64.b64decode(text, validate=True)
+    except Exception:
+        return None
+
+
+def open_seal(code, secret=SEAL_SECRET):
+    code = (code or "").strip()
+    if not code.startswith("APPL1."):
+        return None
+    raw = _b64url_decode(code[6:])
+    if not raw or len(raw) < 29:
+        return None
+    nonce, tag, cipher = raw[:12], raw[12:28], raw[28:]
+    key = hashlib.sha256(secret.encode("utf-8")).digest()
+    lib = _crypto()
+    lib.EVP_aes_256_gcm.restype = ctypes.c_void_p
+    lib.EVP_CIPHER_CTX_new.restype = ctypes.c_void_p
+    lib.EVP_CIPHER_CTX_free.argtypes = [ctypes.c_void_p]
+    lib.EVP_DecryptInit_ex.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+    lib.EVP_DecryptUpdate.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_char_p, ctypes.c_int]
+    lib.EVP_DecryptFinal_ex.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int)]
+    lib.EVP_CIPHER_CTX_ctrl.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    ctx = lib.EVP_CIPHER_CTX_new()
+    try:
+        if lib.EVP_DecryptInit_ex(ctx, lib.EVP_aes_256_gcm(), None, None, None) != 1:
+            return None
+        if lib.EVP_CIPHER_CTX_ctrl(ctx, 0x9, 12, None) != 1:
+            return None
+        if lib.EVP_DecryptInit_ex(ctx, None, None, key, nonce) != 1:
+            return None
+        out = ctypes.create_string_buffer(len(cipher) + 32)
+        n = ctypes.c_int()
+        if lib.EVP_DecryptUpdate(ctx, out, ctypes.byref(n), cipher, len(cipher)) != 1:
+            return None
+        total = n.value
+        tag_buf = ctypes.create_string_buffer(tag, 16)
+        if lib.EVP_CIPHER_CTX_ctrl(ctx, 0x11, 16, tag_buf) != 1:
+            return None
+        n2 = ctypes.c_int()
+        tail = ctypes.cast(ctypes.addressof(out) + total, ctypes.c_char_p)
+        if lib.EVP_DecryptFinal_ex(ctx, tail, ctypes.byref(n2)) != 1:
+            return None
+        plain = out.raw[:total + n2.value].decode("utf-8", "replace")
+    finally:
+        lib.EVP_CIPHER_CTX_free(ctx)
+    parts = plain.split("\n")
+    if len(parts) < 2 or not parts[0] or not parts[1]:
+        return None
+    expires = parts[3] if len(parts) > 3 else "-"
+    return {
+        "serial": parts[0],
+        "key": parts[1],
+        "app": parts[2] if len(parts) > 2 else "",
+        "expires_at": "" if expires == "-" else expires,
+    }
+
+
+def activate_offline(code):
+    serial = dsm_serial()
+    opened = open_seal(code)
+    data = _read()
+    now = int(time.time())
+    if not opened or opened.get("app") != APP or not serial or opened.get("serial") != serial:
+        if not data.get("activated"):
+            data.update({
+                "serial": serial,
+                "activated": False,
+                "checked_at": now,
+                "code": "bad_code",
+                "message": MESSAGES["bad_code"] if serial else MESSAGES["bad_request"],
+            })
+            _write(data)
+        viewed = _public(data, serial)
+        viewed["code"] = "bad_code"
+        viewed["message"] = MESSAGES["bad_code"] if serial else MESSAGES["bad_request"]
+        viewed["activated"] = bool(data.get("activated"))
+        return viewed
+    data.update({
+        "key": opened["key"],
+        "serial": serial,
+        "activated": True,
+        "code": "offline_code",
+        "issued_to": data.get("issued_to") or "",
+        "expires_at": opened.get("expires_at") or "",
+        "message": MESSAGES["offline_code"],
+        "checked_at": 0,
+        "last_ok_at": now,
+    })
+    _write(data)
+    return _public(data, serial)
 
 
 def _read():

@@ -41,6 +41,7 @@ case "$1" in
     fi
     echo "$PY" > /var/packages/MSSQLBackup/var/python.path
     echo "python: $PY" >> "$LOG"
+    "$PY" /var/packages/MSSQLBackup/target/bin/install_hooks.py >>/var/packages/MSSQLBackup/var/nginx.log 2>&1 || true
     nohup "$PY" "$APP" >> "$LOG" 2>&1 &
     echo $! > "$PIDFILE"
     ;;

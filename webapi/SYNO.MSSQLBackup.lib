@@ -1,0 +1,13 @@
+{
+  "SYNO.MSSQLBackup.Api": {
+    "path": "/webman/3rdparty/MSSQLBackup/api.cgi",
+    "auth": {
+      "group": "admin"
+    },
+    "methods": {
+      "1": {
+        "methods": ["relay"]
+      }
+    }
+  }
+}

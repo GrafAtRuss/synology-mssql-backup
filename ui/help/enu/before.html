@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html class="img-no-display">
+<head>
+<meta charset="UTF-8" />
+<link href="/webman/help/help.css" rel="stylesheet" type="text/css">
+<title>Before you start</title>
+</head>
+<body>
+<h1>Before you start</h1>
+<ul>
+<li>Create a folder on the SQL Server, for example <code>D:\SQLBackups</code>. The SQL Server service account must be able to write there.</li>
+<li>Share that folder over SMB. The NAS pulls the backup over SMB. SQL Server cannot write a backup to a UNC path of the NAS.</li>
+<li>Use SQL Server authentication, not Windows authentication only.</li>
+</ul>
+</body>
+</html>

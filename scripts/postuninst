@@ -2,15 +2,12 @@
 rm -f /usr/local/etc/nginx/conf.d/dsm.MSSQLBackup.conf \
   /usr/syno/share/nginx/conf.d/dsm.MSSQLBackup.conf \
   /etc/nginx/conf.d/dsm.MSSQLBackup.conf \
+  /usr/syno/etc/nginx/conf.d/dsm.MSSQLBackup.conf \
+  /usr/syno/synoman/webapi/SYNO.MSSQLBackup.lib \
   /usr/local/etc/rc.d/MSSQLBackup.sh
 rm -rf /usr/syno/synoman/webman/help/rus/MSSQLBackup /usr/syno/synoman/webman/help/enu/MSSQLBackup
-for f in /etc/nginx/*.conf /etc/nginx/*/*.conf /usr/syno/share/nginx/*.conf /usr/local/etc/nginx/*.conf /usr/local/etc/nginx/*/*.conf; do
-  [ -f "$f" ] || continue
-  if grep -q "MSSQLBackup-begin" "$f" 2>/dev/null; then
-    if [ -f "$f.mssqlbak" ]; then
-      cp -f "$f.mssqlbak" "$f"
-    fi
-  fi
-done
-nginx -s reload >/dev/null 2>&1 || true
+if [ -x /usr/syno/bin/pkgindexer_del ]; then
+  /usr/syno/bin/pkgindexer_del /var/packages/MSSQLBackup/target/ui/helptoc.conf >/dev/null 2>&1 || true
+fi
+nginx -s reload >/dev/null 2>&1 || /usr/syno/bin/synow3tool --nginx=reload >/dev/null 2>&1 || true
 exit 0

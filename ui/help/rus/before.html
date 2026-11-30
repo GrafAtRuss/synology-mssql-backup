@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html class="img-no-display">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1">
+<title>Перед началом</title>
+<link href="/webman/help/help.css" rel="stylesheet" type="text/css">
+</head>
+<body>
+<h1>Перед началом</h1>
+<ul>
+<li>На Microsoft SQL Server создайте папку для копий, например <code>D:\SQLBackups</code>. Учётная запись службы SQL Server должна иметь право записи в эту папку.</li>
+<li>Откройте эту папку как общую SMB-папку. NAS забирает и отдаёт файл только по SMB: SQL Server не принимает путь вида <code>\\NAS\share</code> в команде BACKUP.</li>
+<li>Для входа в SQL используйте проверку подлинности SQL Server, не только Windows.</li>
+<li>Пакет работает внутри окна DSM.</li>
+</ul>
+</body>
+</html>

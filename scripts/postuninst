@@ -1,9 +1,7 @@
 #!/bin/sh
-rm -f /usr/local/etc/nginx/conf.d/dsm.MSSQLBackup.conf \
-  /usr/syno/share/nginx/conf.d/dsm.MSSQLBackup.conf \
-  /etc/nginx/conf.d/dsm.MSSQLBackup.conf \
-  /usr/syno/etc/nginx/conf.d/dsm.MSSQLBackup.conf \
-  /usr/syno/synoman/webapi/SYNO.MSSQLBackup.lib \
+find /usr/local/etc/nginx /usr/syno/share/nginx /etc/nginx /usr/syno/etc/nginx \
+  -name 'dsm.MSSQLBackup.conf' -delete 2>/dev/null || true
+rm -f /usr/syno/synoman/webapi/SYNO.MSSQLBackup.lib \
   /usr/local/etc/rc.d/MSSQLBackup.sh
 rm -rf /usr/syno/synoman/webman/help/rus/MSSQLBackup /usr/syno/synoman/webman/help/enu/MSSQLBackup
 if [ -x /usr/syno/bin/pkgindexer_del ]; then

@@ -31,6 +31,7 @@ find_python() {
 case "$1" in
   start)
     mkdir -p "$HOME" /var/packages/MSSQLBackup/var/logs
+    chown -R MSSQLBackup:MSSQLBackup /var/packages/MSSQLBackup/var 2>/dev/null || true
     if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
       exit 0
     fi
@@ -40,14 +41,21 @@ case "$1" in
       exit 1
     fi
     echo "$PY" > /var/packages/MSSQLBackup/var/python.path
-    echo "python: $PY" >> "$LOG"
+    echo "python: $PY euid=$(id -u)" >> "$LOG"
     "$PY" /var/packages/MSSQLBackup/target/bin/install_hooks.py >>/var/packages/MSSQLBackup/var/nginx.log 2>&1 || true
+    touch "$LOG"
+    chown MSSQLBackup:MSSQLBackup "$LOG" /var/packages/MSSQLBackup/var/python.path 2>/dev/null || true
+    chmod 664 "$LOG" 2>/dev/null || true
     nohup "$PY" "$APP" >> "$LOG" 2>&1 &
     echo $! > "$PIDFILE"
+    chown MSSQLBackup:MSSQLBackup "$PIDFILE" 2>/dev/null || true
+    chmod 644 "$PIDFILE" 2>/dev/null || true
     ;;
   stop)
     if [ -f "$PIDFILE" ]; then
       kill "$(cat "$PIDFILE")" 2>/dev/null
+      sleep 1
+      kill -9 "$(cat "$PIDFILE")" 2>/dev/null
       rm -f "$PIDFILE"
     fi
     ;;

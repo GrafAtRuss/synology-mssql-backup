@@ -364,57 +364,74 @@ function unwrapApi(parsed){
   return parsed;
 }
 
-async function viaProxy(path, opt){
-  const r = await fetch(API + path, Object.assign({credentials: "same-origin"}, opt || {}));
-  const t = await r.text();
-  let parsed;
-  try { parsed = JSON.parse(t); }
-  catch (e) { throw new Error("proxy"); }
-  if (!r.ok || parsed.integrity === false) throw new Error(parsed.error || ("HTTP " + r.status));
-  return parsed;
-}
-
-async function viaWebapi(path, opt){
+async function postRelay(url, path, opt){
   opt = opt || {};
   const token = synoToken();
   const method = String(opt.method || "GET").toUpperCase();
   const params = new URLSearchParams();
-  params.set("api", "SYNO.MSSQLBackup.Api");
-  params.set("method", "relay");
-  params.set("version", "1");
   params.set("relay_method", method);
   params.set("relay_path", path);
   if (opt.body) params.set("relay_body", typeof opt.body === "string" ? opt.body : JSON.stringify(opt.body));
   if (token) params.set("SynoToken", token);
   const headers = {"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"};
   if (token) headers["X-SYNO-TOKEN"] = token;
-  const r = await fetch("/webapi/entry.cgi", {
-    method: "POST",
-    credentials: "same-origin",
-    headers: headers,
-    body: params.toString()
-  });
+  const r = await fetch(url, {method: "POST", credentials: "same-origin", headers: headers, body: params.toString()});
   const t = await r.text();
+  if (t.indexOf("#!/") === 0) throw new Error("cgi");
   let parsed;
   try { parsed = JSON.parse(t); }
   catch (e) {
     var brace = t.indexOf("{");
-    if (brace < 0) throw new Error("Служба не подключена к веб-серверу DSM");
-    try { parsed = JSON.parse(t.slice(brace)); }
-    catch (e2) { throw new Error("Служба не подключена к веб-серверу DSM"); }
+    if (brace < 0) throw new Error("not-json");
+    parsed = JSON.parse(t.slice(brace));
   }
   const data = unwrapApi(parsed);
   if (data && data.integrity === false) throw new Error(data.error || "Файлы пакета изменены");
+  if (!data || typeof data !== "object") throw new Error("not-json");
   return data;
 }
 
+async function viaCgi(path, opt){
+  return postRelay("/webman/3rdparty/MSSQLBackup/api.cgi", path, opt);
+}
+
+async function viaProxy(path, opt){
+  const r = await fetch(API + path, Object.assign({credentials: "same-origin"}, opt || {}));
+  const t = await r.text();
+  let parsed;
+  try { parsed = JSON.parse(t); }
+  catch (e) { throw new Error("proxy"); }
+  if (parsed && parsed.integrity === false) throw new Error(parsed.error || "Файлы пакета изменены");
+  if (!r.ok) throw new Error((parsed && parsed.error) || ("HTTP " + r.status));
+  return parsed;
+}
+
+async function viaWebapi(path, opt){
+  const params = new URLSearchParams();
+  params.set("api", "SYNO.MSSQLBackup.Api");
+  params.set("method", "relay");
+  params.set("version", "1");
+  const token = synoToken();
+  if (token) params.set("SynoToken", token);
+  return postRelay("/webapi/entry.cgi?" + params.toString(), path, opt);
+}
+
 async function api(path, opt){
-  try {
-    return await viaProxy(path, opt);
-  } catch (e) {
-    if (e && e.message && e.message.indexOf("Файлы пакета") === 0) throw e;
+  var last = "Служба не подключена к веб-серверу DSM";
+  var steps = [viaProxy, viaCgi, viaWebapi];
+  for (var i = 0; i < steps.length; i++) {
+    try {
+      return await steps[i](path, opt);
+    } catch (e) {
+      var msg = (e && e.message) || "";
+      if (msg.indexOf("Файлы пакета") === 0 || msg.indexOf("Сессия DSM") === 0) throw e;
+      if (msg) last = msg;
+    }
   }
-  return await viaWebapi(path, opt);
+  if (String(last).indexOf("102") >= 0) {
+    throw new Error("Служба пакета не подключена к веб-серверу DSM. Обновите пакет и откройте его заново.");
+  }
+  throw new Error(last);
 }
 
 async function reloadAll(){

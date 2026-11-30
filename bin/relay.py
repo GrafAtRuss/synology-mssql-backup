@@ -61,6 +61,9 @@ def main():
     body = param(form, qs, "relay_body")
     data = None
     headers = {}
+    cookie = os.environ.get("HTTP_COOKIE") or ""
+    if cookie:
+        headers["Cookie"] = cookie
     if method == "POST":
         if isinstance(body, (dict, list)):
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")

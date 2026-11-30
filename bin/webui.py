@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, subprocess, datetime, re, glob, time, threading, fcntl
+import hashlib, json, os, subprocess, datetime, re, glob, time, threading, fcntl, sys
 import lic
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -15,6 +15,30 @@ def sqlcmd_bin():
     return path if os.path.isfile(path) else ""
 
 PORT = 8088
+
+def files_intact():
+    folder = os.path.dirname(os.path.abspath(__file__))
+    manifest = os.path.join(folder, "manifest.json")
+    try:
+        with open(manifest, encoding="utf-8") as f:
+            expected = json.load(f)
+    except Exception:
+        return False
+    if not isinstance(expected, dict) or not expected:
+        return False
+    for name, digest in expected.items():
+        if "/" in name or name.startswith("."):
+            return False
+        path = os.path.join(folder, name)
+        try:
+            data = open(path, "rb").read()
+        except OSError:
+            return False
+        if hashlib.sha256(data).hexdigest() != digest:
+            return False
+    return True
+
+INTACT = files_intact()
 
 os.makedirs(VAR, exist_ok=True)
 
@@ -185,7 +209,7 @@ def scheduler_loop():
         time.sleep(20)
         try:
             if time.time() >= next_license:
-                lic.refresh(False)
+                lic.refresh(True)
                 next_license = time.time() + 3600
         except Exception as e:
             log("license: %s" % e)
@@ -298,6 +322,9 @@ class H(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self):
+        if not INTACT:
+            self._send(503, {"ok": False, "integrity": False, "error": "Файлы пакета изменены. Установите пакет заново из Центра пакетов."})
+            return
         path = urlparse(self.path).path
         if path == "/api/tasks":
             safe = []
@@ -351,13 +378,16 @@ class H(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
+        if not INTACT:
+            self._send(503, {"ok": False, "integrity": False, "error": "Файлы пакета изменены. Установите пакет заново из Центра пакетов."})
+            return
         path = urlparse(self.path).path
         data = self._body()
         if path == "/api/license":
             secret = (data.get("secret") or "").strip()
             hinted = (data.get("serial") or "").strip()
             if secret:
-                self._send(200, lic.activate_offline(secret, hinted))
+                self._send(200, lic.activate_offline(secret, hinted, data.get("key") or ""))
                 return
             self._send(200, lic.refresh(True, data.get("key"), hinted))
             return
@@ -430,7 +460,7 @@ class H(BaseHTTPRequestHandler):
             req = os.path.join(VAR, "restore-%s.json" % int(time.time()))
             with open(req, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False)
-            subprocess.Popen(["/usr/bin/python3", os.path.join(TARGET, "bin/backup.py"), "--restore", req], env=sql_env())
+            subprocess.Popen([sys.executable, os.path.join(TARGET, "bin/backup.py"), "--restore", req], env=sql_env())
             self._send(200, {"ok": True, "msg": "Восстановление запущено. Ход — в журнале задачи."})
             return
         if path == "/api/mkdir":

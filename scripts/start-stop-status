@@ -1,19 +1,46 @@
 #!/bin/sh
 PIDFILE=/var/packages/MSSQLBackup/var/webui.pid
-PY=/usr/bin/python3
 APP=/var/packages/MSSQLBackup/target/bin/webui.py
 LOG=/var/packages/MSSQLBackup/var/webui.log
+export HOME=/var/packages/MSSQLBackup/var
+export USERPROFILE="$HOME"
+
+find_python() {
+  c=""
+  for c in /usr/bin/python3 /usr/local/bin/python3 \
+    /var/packages/Python3/target/bin/python3 \
+    /var/packages/Python3.11/target/bin/python3 \
+    /var/packages/Python3.10/target/bin/python3 \
+    /var/packages/python311/target/bin/python3 \
+    /var/packages/python310/target/bin/python3 \
+    /var/packages/python3/target/bin/python3
+  do
+    if [ -x "$c" ]; then
+      echo "$c"
+      return 0
+    fi
+  done
+  c=$(ls /var/packages/Python*/target/bin/python3 /var/packages/python*/target/bin/python3 2>/dev/null | head -1)
+  if [ -n "$c" ] && [ -x "$c" ]; then
+    echo "$c"
+    return 0
+  fi
+  command -v python3 2>/dev/null
+}
 
 case "$1" in
   start)
-    export HOME=/var/packages/MSSQLBackup/var
-    export USERPROFILE="$HOME"
-    mkdir -p "$HOME"
+    mkdir -p "$HOME" /var/packages/MSSQLBackup/var/logs
     if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
       exit 0
     fi
-    export HOME=/var/packages/MSSQLBackup/var
-    export USERPROFILE="$HOME"
+    PY=$(find_python)
+    if [ -z "$PY" ]; then
+      echo "python3 не найден" >> "$LOG"
+      exit 1
+    fi
+    echo "$PY" > /var/packages/MSSQLBackup/var/python.path
+    echo "python: $PY" >> "$LOG"
     nohup "$PY" "$APP" >> "$LOG" 2>&1 &
     echo $! > "$PIDFILE"
     ;;

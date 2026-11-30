@@ -1,2 +1,8 @@
 #!/bin/sh
+rm -f /usr/local/etc/nginx/conf.d/dsm.MSSQLBackup.conf
+rm -rf /usr/syno/synoman/webman/help/rus/MSSQLBackup /usr/syno/synoman/webman/help/enu/MSSQLBackup
+if [ -x /usr/syno/bin/synow3tool ]; then
+  /usr/syno/bin/synow3tool --nginx=reload >/dev/null 2>&1 || true
+fi
+nginx -s reload >/dev/null 2>&1 || true
 exit 0

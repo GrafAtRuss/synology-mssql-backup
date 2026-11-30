@@ -274,14 +274,27 @@ input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margi
   </div>
 </div>
 
+<div class="mask" id="imask">
+  <div class="wiz" style="width:520px">
+    <h2>Лицензия<button onclick="closeInfo()">×</button></h2>
+    <div class="inner">
+      <div class="kv" id="licInfo"></div>
+      <div id="infoMsg" class="hint"></div>
+    </div>
+    <div class="actions">
+      <button class="btn sec" type="button" onclick="closeInfo()">Закрыть</button>
+      <button class="btn sec" type="button" onclick="showOnline()">Изменить</button>
+    </div>
+  </div>
+</div>
+
 <div class="mask" id="lmask">
   <div class="wiz" style="width:520px">
     <h2>Онлайн-активация<button onclick="closeLicense()">×</button></h2>
     <div class="inner">
-      <label>Серийный номер DSM</label><input id="lic_serial" readonly>
       <label>Лицензионный ключ</label><input id="lic_key" placeholder="APPL-...." autocomplete="off">
       <div id="licMsg" class="hint"></div>
-      <div class="hint">Серийный номер подставляется из DSM. Без активации можно создать одно задание. Сайт проверяется раз в час.</div>
+      <div class="hint">Серийный номер DSM подставляется сам и на этом шаге не показывается. Сайт проверяется каждый час. Если сайта нет, уже активированная лицензия сохраняется.</div>
     </div>
     <div class="actions">
       <button class="btn sec" type="button" onclick="closeLicense()">Закрыть</button>
@@ -296,7 +309,8 @@ input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margi
     <h2>Офлайн-активация<button onclick="closeOffline()">×</button></h2>
     <div class="inner">
       <label>Серийный номер DSM</label><input id="off_serial" readonly>
-      <div class="hint">На компьютере с интернетом откройте страницу «Офлайн-активация» на ип-ермаков.рф. Укажите ключ, этот серийный номер и приложение mssqlbackup. Вставьте выданный код сюда.</div>
+      <label>Лицензионный ключ</label><input id="off_key" placeholder="APPL-...." autocomplete="off">
+      <div class="hint">На компьютере с интернетом откройте страницу «Офлайн-активация» на ип-ермаков.рф. Укажите этот ключ, этот серийный номер и приложение mssqlbackup.</div>
       <label>Секретный код</label><textarea id="lic_secret" rows="3" spellcheck="false" placeholder="APPL1...."></textarea>
       <div id="offMsg" class="hint"></div>
     </div>
@@ -308,7 +322,8 @@ input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margi
 </div>
 
 <script>
-const API = location.protocol + "//" + location.hostname + ":8088";
+const API_BASES = ["/webman/3rdparty/MSSQLBackup/api", location.protocol + "//" + location.hostname + ":8088"];
+let API = API_BASES[0];
 let tasks = [];
 let selected = null;
 let step = 1;
@@ -324,9 +339,23 @@ function esc(s){
 }
 
 async function api(path, opt){
-  const r = await fetch(API + path, opt);
-  const t = await r.text();
-  try { return JSON.parse(t); } catch(e){ throw new Error(t || r.status); }
+  let last = new Error("Failed to fetch");
+  const order = [API].concat(API_BASES.filter(function(b){ return b !== API; }));
+  for (let i = 0; i < order.length; i++) {
+    try {
+      const r = await fetch(order[i] + path, opt);
+      const t = await r.text();
+      let parsed;
+      try { parsed = JSON.parse(t); }
+      catch (e) { throw new Error(t.slice(0, 160) || ("HTTP " + r.status)); }
+      if (!r.ok || parsed.integrity === false) throw new Error(parsed.error || ("HTTP " + r.status));
+      API = order[i];
+      return parsed;
+    } catch (e) {
+      last = e;
+    }
+  }
+  throw last;
 }
 
 async function reloadAll(){
@@ -336,10 +365,24 @@ async function reloadAll(){
     try { lic = await api("/api/license"); } catch (e) {}
     paintLicense();
     renderList();
-    if (selected) showTask(selected);
+    if (selected && tasks.some(function(t){ return t.id===selected; })) showTask(selected);
+    else if (tasks.length) {
+      selected = null;
+      document.getElementById("main").innerHTML = '<div class="banner"><div class="badge">&#128190;</div><div><b>Выберите задание</b><div class="hint">В списке слева '+tasks.length+' '+taskWord(tasks.length)+'. Нажмите задание, чтобы открыть его.</div></div></div>';
+    } else {
+      selected = null;
+      document.getElementById("main").innerHTML = '<div class="banner"><div class="badge">&#128190;</div><div><b>Задач ещё нет</b><div class="hint">Создайте задачу: подключение к SQL Server, выбор баз, папка на сервере и шара, откуда NAS заберёт файл .bak.</div></div></div>';
+    }
   } catch(e) {
-    document.getElementById("main").innerHTML = '<div class="banner"><div class="badge">!</div><div><b>Служба пакета не отвечает</b><div class="err">'+esc(e.message)+'</div><div class="hint">Пакет должен быть в состоянии «Выполняется». Браузер ходит на порт 8088 этого NAS — откройте его в брандмауэре, если запрос блокируется.</div></div></div>';
+    document.getElementById("main").innerHTML = '<div class="banner"><div class="badge">!</div><div><b>Служба пакета не отвечает</b><div class="err">'+esc(e.message)+'</div><div class="hint">Откройте Центр пакетов и убедитесь, что пакет в состоянии «Выполняется», затем нажмите обновить в этом окне.</div></div></div>';
   }
+}
+
+function taskWord(n){
+  const n10 = n % 10, n100 = n % 100;
+  if (n10 === 1 && n100 !== 11) return "задание";
+  if (n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14)) return "задания";
+  return "заданий";
 }
 
 function taskState(t){
@@ -396,11 +439,44 @@ function paintLicense(){
   if (foot) foot.textContent = lic.activated ? "Лицензия активна" : "Лицензия не активирована";
 }
 function putSerial(serial){
-  lic.serial = serial || "";
-  const a = document.getElementById("lic_serial");
+  lic.serial = serial || lic.serial || "";
   const b = document.getElementById("off_serial");
-  if (a) a.value = lic.serial;
   if (b) b.value = lic.serial;
+}
+function fmtTime(ts){
+  const n = Number(ts || 0);
+  if (!n) return "ещё не проверялась";
+  try { return new Date(n * 1000).toLocaleString(); } catch (e) { return ""; }
+}
+function showInfo(){
+  closeLicense();
+  closeOffline();
+  const rows = [
+    ["Состояние", lic.activated ? "Активирована" : "Не активирована"],
+    ["Кому выдана", lic.issued_to || "—"],
+    ["Ключ", lic.key || "—"],
+    ["Серийный номер DSM", lic.serial || "—"],
+    ["Срок", lic.expires_at || "бессрочно"],
+    ["Секретный код", lic.secret_code || "—"],
+    ["Последняя проверка", fmtTime(lic.checked_at)]
+  ];
+  document.getElementById("licInfo").innerHTML = rows.map(function(r){
+    return '<div>'+esc(r[0])+'</div><div>'+esc(r[1])+'</div>';
+  }).join("");
+  const msg = document.getElementById("infoMsg");
+  msg.className = lic.activated ? "hint" : "err";
+  msg.textContent = lic.message || "";
+  document.getElementById("imask").classList.add("on");
+}
+function closeInfo(){ document.getElementById("imask").classList.remove("on"); }
+function showOnline(){
+  closeInfo();
+  closeOffline();
+  document.getElementById("lic_key").value = lic.key || "";
+  const msg = document.getElementById("licMsg");
+  msg.className = "hint";
+  msg.textContent = lic.message || "";
+  document.getElementById("lmask").classList.add("on");
 }
 function askDsmSerial(){
   return new Promise(function(resolve){
@@ -465,27 +541,27 @@ function closeLicense(){ document.getElementById("lmask").classList.remove("on")
 function closeOffline(){ document.getElementById("omask").classList.remove("on"); }
 function openOffline(){
   closeLicense();
-  putSerial(lic.serial || document.getElementById("lic_serial").value);
-  document.getElementById("lic_secret").value = "";
+  closeInfo();
+  putSerial(lic.serial);
+  const key = document.getElementById("off_key");
+  if (key) key.value = lic.key || document.getElementById("lic_key").value || "";
+  const secret = document.getElementById("lic_secret");
+  if (secret && !secret.value) secret.value = lic.secret_code || "";
   const msg = document.getElementById("offMsg");
-  msg.className = "hint";
+  msg.className = lic.serial ? "hint" : "err";
   msg.textContent = lic.serial ? "" : "Серийный номер DSM не прочитан";
   document.getElementById("omask").classList.add("on");
 }
 function backToOnline(){
   closeOffline();
-  document.getElementById("lmask").classList.add("on");
+  showOnline();
 }
 async function openLicense(){
-  document.getElementById("lic_key").value = "";
-  const msg = document.getElementById("licMsg");
-  msg.className = "hint";
-  msg.textContent = "Чтение серийного номера…";
-  document.getElementById("lmask").classList.add("on");
   closeOffline();
+  closeInfo();
   await resolveSerial();
-  msg.className = lic.activated ? "hint" : (lic.serial ? "hint" : "err");
-  msg.textContent = lic.serial ? (lic.message || "") : "Серийный номер DSM не прочитан";
+  if (lic.activated) showInfo();
+  else showOnline();
 }
 async function activateOffline(){
   const msg = document.getElementById("offMsg");
@@ -494,12 +570,16 @@ async function activateOffline(){
   try {
     lic = await api("/api/license", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({
       secret: document.getElementById("lic_secret").value,
+      key: document.getElementById("off_key").value,
       serial: document.getElementById("off_serial").value
     })});
     putSerial(lic.serial || document.getElementById("off_serial").value);
-    msg.className = lic.activated ? "hint" : "err";
-    msg.textContent = lic.message || "";
     paintLicense();
+    if (lic.activated) showInfo();
+    else {
+      msg.className = "err";
+      msg.textContent = lic.message || "";
+    }
   } catch(e) {
     msg.className = "err";
     msg.textContent = e.message;
@@ -512,12 +592,15 @@ async function activateLicense(){
   try {
     lic = await api("/api/license", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({
       key: document.getElementById("lic_key").value,
-      serial: document.getElementById("lic_serial").value
+      serial: lic.serial || ""
     })});
-    putSerial(lic.serial || document.getElementById("lic_serial").value);
-    msg.className = lic.activated ? "hint" : "err";
-    msg.textContent = lic.message || "";
+    putSerial(lic.serial);
     paintLicense();
+    if (lic.activated) showInfo();
+    else {
+      msg.className = "err";
+      msg.textContent = lic.message || "";
+    }
   } catch(e) {
     msg.className = "err";
     msg.textContent = e.message;
@@ -763,7 +846,7 @@ async function testConn(){
     updCount();
     step = 2; showStep();
   } catch(e) {
-    msg.className="err"; msg.textContent = "Нет связи со службой пакета на порту 8088. " + e.message;
+    msg.className="err"; msg.textContent = "Нет связи со службой пакета. " + e.message;
   }
 }
 
@@ -1000,7 +1083,7 @@ async function installSql(){
   try {
     const d = await api("/api/install", {method:"POST"});
     alert(d.msg || "Запущено");
-  } catch(e) { alert("Служба недоступна (порт 8088).\n" + e.message); }
+  } catch(e) { alert("Служба пакета недоступна.\n" + e.message); }
 }
 reloadAll();
 </script>

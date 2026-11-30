@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Лицензия через com_applicenses на ип-ермаков.рф. Серийный номер берётся из DSM."""
-import base64, ctypes, ctypes.util, hashlib, hmac, json, os, ssl, time, urllib.request
+import base64, ctypes, ctypes.util, hashlib, hmac, json, os, ssl, subprocess, time, urllib.request
 
 VAR = "/var/packages/MSSQLBackup/var"
 STATE = os.path.join(VAR, "license.json")
 APP = "mssqlbackup"
-CHECK_URL = "https://ип-ермаков.рф/index.php?option=com_applicenses&task=activate.check&format=json"
+CHECK_URL = "https://xn----8sbgknpmsdm.xn--p1ai/index.php?option=com_applicenses&task=activate.check&format=json"
 INTERVAL = 3600
 DENY = {"invalid_key", "revoked", "expired", "app_required", "app_mismatch", "serial_mismatch", "bad_request"}
 SEAL_SECRET = "c4e1a9b27f63d058e1b4a6c9d2f78031a5e6c8b0d4f9172e6a3b8c1d5e0f4a27"
@@ -160,12 +160,14 @@ def open_seal(code, secret=SEAL_SECRET):
     }
 
 
-def activate_offline(code, serial_hint=""):
+def activate_offline(code, serial_hint="", key_hint=""):
     serial = choose_serial(serial_hint)
     opened = open_seal(code)
     data = _read()
     now = int(time.time())
-    if not opened or opened.get("app") != APP or not serial or opened.get("serial") != serial:
+    typed = (key_hint or "").replace(" ", "").upper()
+    sealed = (opened or {}).get("key", "").replace(" ", "").upper()
+    if not opened or opened.get("app") != APP or not serial or opened.get("serial") != serial or (typed and typed != sealed):
         if not data.get("activated"):
             data.update({
                 "serial": serial,
@@ -182,6 +184,7 @@ def activate_offline(code, serial_hint=""):
         return viewed
     data.update({
         "key": opened["key"],
+        "secret_code": (code or "").strip(),
         "serial": serial,
         "activated": True,
         "code": "offline_code",
@@ -193,6 +196,18 @@ def activate_offline(code, serial_hint=""):
     })
     _write(data)
     return _public(data, serial)
+
+
+def _notify(text):
+    binary = "/usr/syno/bin/synodsmnotify"
+    if not os.path.isfile(binary):
+        return
+    try:
+        subprocess.run(
+            [binary, "@administrators", "Synology Microsoft SQL Backup & Restore", text],
+            timeout=20, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
 
 
 def _read():
@@ -219,6 +234,8 @@ def _public(data, serial):
         "activated": activated,
         "limited": not activated,
         "serial": serial or data.get("serial") or "",
+        "key": data.get("key") or "",
+        "secret_code": data.get("secret_code") or "",
         "key_set": bool(data.get("key")),
         "code": code,
         "issued_to": data.get("issued_to") or "",
@@ -288,6 +305,7 @@ def refresh(force=False, key=None, serial_hint=None):
         return _public(data, serial)
     code = str(result.get("code") or "")
     ok = bool(result.get("ok")) and code in ("activated", "valid")
+    was = bool(data.get("activated"))
     data["serial"] = serial
     data["checked_at"] = now
     if ok:
@@ -297,10 +315,14 @@ def refresh(force=False, key=None, serial_hint=None):
         data["expires_at"] = result.get("expires_at") or (result.get("license") or {}).get("expires_at") or ""
         data["last_ok_at"] = now
         data["message"] = MESSAGES.get(code, "Лицензия активирована")
+        if result.get("secret"):
+            data["secret_code"] = result.get("secret")
     elif code in DENY:
         data["activated"] = False
         data["code"] = code
         data["message"] = MESSAGES.get(code, "Лицензия отклонена")
+        if was:
+            _notify("Лицензия: " + data["message"])
     elif data.get("activated"):
         data["code"] = "offline"
         data["message"] = MESSAGES["offline"]

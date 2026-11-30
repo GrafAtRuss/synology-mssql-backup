@@ -28,6 +28,17 @@ def sqlcmd_bin():
 STATUS = os.path.join(VAR, "status.json")
 _status_lock = threading.Lock()
 
+def notify(text):
+    title = "Synology Microsoft SQL Backup & Restore"
+    binary = "/usr/syno/bin/synodsmnotify"
+    if not os.path.isfile(binary):
+        return
+    try:
+        subprocess.run([binary, "@administrators", title, text], timeout=20,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
 def set_status(**kw):
     data = {
         "running": bool(kw.get("running")),
@@ -521,6 +532,7 @@ def restore_job(job):
         if code != 0:
             raise RuntimeError("RESTORE завершился с кодом %s" % code)
         log("Восстановление завершено: %s на %s" % (dbname, host))
+        notify("Восстановление завершено: %s на %s" % (dbname, host))
         if temporary:
             remove_file(local)
             temporary = False
@@ -552,6 +564,7 @@ def main():
             return 0
         except Exception as e:
             log("Ошибка восстановления: %s" % e)
+            notify("Ошибка восстановления: %s" % e)
             update_task_result(task_id, "error", "Ошибка восстановления: %s" % e)
             set_status(running=False, task_id=task_id, percent=0, phase="error", message="Ошибка восстановления: %s" % e)
             return 1
@@ -587,10 +600,12 @@ def main():
         if task_rc:
             rc = 1
             log("Готово с ошибками")
+            notify("Задание «%s»: готово с ошибками" % name)
             update_task_result(task.get("id"), "error", "Готово с ошибками")
             set_status(running=False, task_id=task.get("id"), percent=100, phase="error", message="Готово с ошибками")
         else:
             log("Готово без ошибок")
+            notify("Задание «%s»: готово без ошибок" % name)
             update_task_result(task.get("id"), "ok", "Готово без ошибок")
             set_status(running=False, task_id=task.get("id"), percent=100, phase="done", message="Готово без ошибок")
     return rc

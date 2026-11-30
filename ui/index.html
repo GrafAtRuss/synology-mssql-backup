@@ -276,19 +276,33 @@ input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margi
 
 <div class="mask" id="lmask">
   <div class="wiz" style="width:520px">
-    <h2>Лицензия<button onclick="closeLicense()">×</button></h2>
+    <h2>Онлайн-активация<button onclick="closeLicense()">×</button></h2>
     <div class="inner">
       <label>Серийный номер DSM</label><input id="lic_serial" readonly>
       <label>Лицензионный ключ</label><input id="lic_key" placeholder="APPL-...." autocomplete="off">
-      <div class="hint">Если NAS не открывает сайт, получите секретный код на ип-ермаков.рф: страница «Офлайн-активация», ключ, серийный номер DSM и приложение mssqlbackup.</div>
-      <label>Секретный код</label><textarea id="lic_secret" rows="3" spellcheck="false" placeholder="APPL1...."></textarea>
       <div id="licMsg" class="hint"></div>
-      <div class="hint">Без активации можно создать одно задание. Сайт проверяется раз в час. Нет интернета или сайта — уже активированная лицензия сохраняется.</div>
+      <div class="hint">Серийный номер подставляется из DSM. Без активации можно создать одно задание. Сайт проверяется раз в час.</div>
     </div>
     <div class="actions">
       <button class="btn sec" type="button" onclick="closeLicense()">Закрыть</button>
-      <button class="btn sec" type="button" onclick="activateOffline()">Секретный код</button>
+      <button class="btn sec" type="button" onclick="openOffline()">Офлайн-активация</button>
       <button class="btn" type="button" onclick="activateLicense()">Активировать</button>
+    </div>
+  </div>
+</div>
+
+<div class="mask" id="omask">
+  <div class="wiz" style="width:520px">
+    <h2>Офлайн-активация<button onclick="closeOffline()">×</button></h2>
+    <div class="inner">
+      <label>Серийный номер DSM</label><input id="off_serial" readonly>
+      <div class="hint">На компьютере с интернетом откройте страницу «Офлайн-активация» на ип-ермаков.рф. Укажите ключ, этот серийный номер и приложение mssqlbackup. Вставьте выданный код сюда.</div>
+      <label>Секретный код</label><textarea id="lic_secret" rows="3" spellcheck="false" placeholder="APPL1...."></textarea>
+      <div id="offMsg" class="hint"></div>
+    </div>
+    <div class="actions">
+      <button class="btn sec" type="button" onclick="backToOnline()">Назад</button>
+      <button class="btn" type="button" onclick="activateOffline()">Активировать</button>
     </div>
   </div>
 </div>
@@ -381,23 +395,108 @@ function paintLicense(){
   const foot = document.getElementById("licFoot");
   if (foot) foot.textContent = lic.activated ? "Лицензия активна" : "Лицензия не активирована";
 }
+function putSerial(serial){
+  lic.serial = serial || "";
+  const a = document.getElementById("lic_serial");
+  const b = document.getElementById("off_serial");
+  if (a) a.value = lic.serial;
+  if (b) b.value = lic.serial;
+}
+function askDsmSerial(){
+  return new Promise(function(resolve){
+    var finished = false;
+    function done(value){
+      if (finished) return;
+      finished = true;
+      resolve(String(value || "").trim());
+    }
+    setTimeout(function(){ done(""); }, 5000);
+    function pick(data){
+      if (!data) return "";
+      if (data.serial) return data.serial;
+      if (data.data && data.data.serial) return data.data.serial;
+      return "";
+    }
+    try {
+      var session = parent.SYNO && parent.SYNO.SDS && parent.SYNO.SDS.Session;
+      if (session && session.serial) { done(session.serial); return; }
+    } catch (e) {}
+    try {
+      if (parent.synowebapi && parent.synowebapi.request) {
+        parent.synowebapi.request({api:"SYNO.Core.System", method:"info", version:1})
+          .then(function(data){ done(pick(data)); }, function(){ done(""); });
+        return;
+      }
+    } catch (e) {}
+    try {
+      if (parent.SYNO && parent.SYNO.API && parent.SYNO.API.Request) {
+        parent.SYNO.API.Request({
+          api:"SYNO.Core.System", method:"info", version:1,
+          callback: function(ok, data){ done(ok ? pick(data) : ""); }
+        });
+        return;
+      }
+    } catch (e) {}
+    var headers = {credentials: "same-origin"};
+    try {
+      var token = parent.SYNO && parent.SYNO.SDS && parent.SYNO.SDS.Session && parent.SYNO.SDS.Session.SynoToken;
+      if (token) headers = {credentials: "same-origin", headers: {"X-SYNO-TOKEN": token}};
+    } catch (e) {}
+    fetch("/webapi/entry.cgi?api=SYNO.Core.System&version=1&method=info", headers)
+      .then(function(r){ return r.json(); })
+      .then(function(j){ done(pick(j)); })
+      .catch(function(){ done(""); });
+  });
+}
+async function resolveSerial(){
+  var local = "";
+  var remote = "";
+  try { local = await askDsmSerial(); } catch (e) {}
+  try {
+    var st = await api("/api/license");
+    lic = st;
+    remote = st.serial || "";
+    paintLicense();
+  } catch (e) {}
+  putSerial(local || remote || lic.serial || "");
+  return lic.serial;
+}
 function closeLicense(){ document.getElementById("lmask").classList.remove("on"); }
-function openLicense(){
-  document.getElementById("lic_serial").value = lic.serial || "";
-  document.getElementById("lic_key").value = "";
+function closeOffline(){ document.getElementById("omask").classList.remove("on"); }
+function openOffline(){
+  closeLicense();
+  putSerial(lic.serial || document.getElementById("lic_serial").value);
   document.getElementById("lic_secret").value = "";
-  const msg = document.getElementById("licMsg");
-  msg.className = lic.activated ? "hint" : "err";
-  msg.textContent = lic.message || "";
+  const msg = document.getElementById("offMsg");
+  msg.className = "hint";
+  msg.textContent = lic.serial ? "" : "Серийный номер DSM не прочитан";
+  document.getElementById("omask").classList.add("on");
+}
+function backToOnline(){
+  closeOffline();
   document.getElementById("lmask").classList.add("on");
 }
-async function activateOffline(){
+async function openLicense(){
+  document.getElementById("lic_key").value = "";
   const msg = document.getElementById("licMsg");
+  msg.className = "hint";
+  msg.textContent = "Чтение серийного номера…";
+  document.getElementById("lmask").classList.add("on");
+  closeOffline();
+  await resolveSerial();
+  msg.className = lic.activated ? "hint" : (lic.serial ? "hint" : "err");
+  msg.textContent = lic.serial ? (lic.message || "") : "Серийный номер DSM не прочитан";
+}
+async function activateOffline(){
+  const msg = document.getElementById("offMsg");
   msg.className = "hint";
   msg.textContent = "Проверка кода…";
   try {
-    lic = await api("/api/license", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({secret: document.getElementById("lic_secret").value})});
-    document.getElementById("lic_serial").value = lic.serial || "";
+    lic = await api("/api/license", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({
+      secret: document.getElementById("lic_secret").value,
+      serial: document.getElementById("off_serial").value
+    })});
+    putSerial(lic.serial || document.getElementById("off_serial").value);
     msg.className = lic.activated ? "hint" : "err";
     msg.textContent = lic.message || "";
     paintLicense();
@@ -411,8 +510,11 @@ async function activateLicense(){
   msg.className = "hint";
   msg.textContent = "Проверка…";
   try {
-    lic = await api("/api/license", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({key: document.getElementById("lic_key").value})});
-    document.getElementById("lic_serial").value = lic.serial || "";
+    lic = await api("/api/license", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({
+      key: document.getElementById("lic_key").value,
+      serial: document.getElementById("lic_serial").value
+    })});
+    putSerial(lic.serial || document.getElementById("lic_serial").value);
     msg.className = lic.activated ? "hint" : "err";
     msg.textContent = lic.message || "";
     paintLicense();

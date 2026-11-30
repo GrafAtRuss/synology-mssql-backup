@@ -27,28 +27,64 @@ MESSAGES = {
 }
 
 
+def _serial_from_text(text):
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key.strip().lower() != "serial":
+            continue
+        value = value.strip().strip('"').strip("'")
+        if value and value.lower() not in ("none", "null"):
+            return value
+    return ""
+
+
 def dsm_serial():
-    for path in ("/etc/synoinfo.conf", "/etc.defaults/synoinfo.conf"):
+    paths = (
+        "/etc/synoinfo.conf",
+        "/etc.defaults/synoinfo.conf",
+        "/usr/syno/etc/synoinfo.conf",
+        "/usr/syno/etc.defaults/synoinfo.conf",
+    )
+    for path in paths:
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    if line.startswith("serial="):
-                        value = line.split("=", 1)[1].strip().strip('"').strip("'")
-                        if value:
-                            return value
+                value = _serial_from_text(f.read())
+            if value:
+                return value
         except OSError:
             continue
-    try:
-        import subprocess
-        p = subprocess.run(
-            ["/usr/syno/bin/synogetkeyvalue", "/etc/synoinfo.conf", "serial"],
-            capture_output=True, text=True, timeout=5)
-        value = (p.stdout or "").strip()
-        if p.returncode == 0 and value:
-            return value
-    except Exception:
-        pass
+    import subprocess
+    for binary in ("/usr/syno/bin/synogetkeyvalue", "/usr/syno/sbin/synogetkeyvalue"):
+        for path in paths:
+            try:
+                p = subprocess.run([binary, path, "serial"], capture_output=True, text=True, timeout=5)
+                value = (p.stdout or "").strip().strip('"').strip("'")
+                if p.returncode == 0 and value and value.lower() not in ("none", "null"):
+                    return value
+            except Exception:
+                continue
+    for path in ("/sys/class/dmi/id/product_serial", "/proc/sys/kernel/syno_serial"):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                value = f.read().strip()
+            if value and value.lower() not in ("none", "null", "to be filled by o.e.m.", "default string"):
+                return value
+        except OSError:
+            continue
     return ""
+
+
+def choose_serial(hint=""):
+    found = dsm_serial()
+    if found:
+        return found
+    hint = (hint or "").strip()
+    if hint:
+        return hint
+    return (_read().get("serial") or "").strip()
 
 
 def _crypto():
@@ -124,8 +160,8 @@ def open_seal(code, secret=SEAL_SECRET):
     }
 
 
-def activate_offline(code):
-    serial = dsm_serial()
+def activate_offline(code, serial_hint=""):
+    serial = choose_serial(serial_hint)
     opened = open_seal(code)
     data = _read()
     now = int(time.time())
@@ -214,14 +250,17 @@ def _remote(key, serial):
     return parsed
 
 
-def refresh(force=False, key=None):
-    serial = dsm_serial()
+def refresh(force=False, key=None, serial_hint=None):
+    serial = choose_serial(serial_hint)
     data = _read()
     if key is not None:
         data["key"] = (key or "").strip()
     now = int(time.time())
     fresh = now - int(data.get("checked_at") or 0) < INTERVAL
     if not force and fresh:
+        if serial and data.get("serial") != serial:
+            data["serial"] = serial
+            _write(data)
         return _public(data, serial)
     stored_key = (data.get("key") or "").strip()
     if not stored_key or not serial:

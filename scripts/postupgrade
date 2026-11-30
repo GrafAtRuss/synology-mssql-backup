@@ -1,28 +1,13 @@
 #!/bin/sh
-CONF="/usr/local/etc/nginx/conf.d/dsm.MSSQLBackup.conf"
-mkdir -p /usr/local/etc/nginx/conf.d /var/packages/MSSQLBackup/var/logs
-cat > "$CONF" << 'EOF'
-location /webman/3rdparty/MSSQLBackup/api/ {
-    proxy_pass http://127.0.0.1:8088/;
-    proxy_http_version 1.1;
-    proxy_read_timeout 3600s;
-    proxy_send_timeout 3600s;
-    client_max_body_size 1m;
-    proxy_set_header Host $host;
-}
-EOF
-if command -v nginx >/dev/null 2>&1; then
-  if ! nginx -t >/var/packages/MSSQLBackup/var/nginx.log 2>&1; then
-    rm -f "$CONF"
-  fi
-fi
-if [ -x /usr/syno/bin/synow3tool ]; then
-  /usr/syno/bin/synow3tool --nginx=reload >/dev/null 2>&1 || true
-fi
-nginx -s reload >/dev/null 2>&1 || true
-HELP_SRC="/var/packages/MSSQLBackup/target/ui/help/rus/index.html"
-for lang in rus enu; do
-  mkdir -p "/usr/syno/synoman/webman/help/$lang/MSSQLBackup"
-  ln -sfn "$HELP_SRC" "/usr/syno/synoman/webman/help/$lang/MSSQLBackup/index.html"
+mkdir -p /var/packages/MSSQLBackup/var/logs
+PY=""
+for c in /usr/bin/python3 /usr/local/bin/python3 /var/packages/Python3/target/bin/python3 /var/packages/Python3.11/target/bin/python3 /var/packages/Python3.10/target/bin/python3; do
+  if [ -x "$c" ]; then PY="$c"; break; fi
 done
+if [ -z "$PY" ]; then
+  PY=$(ls /var/packages/Python*/target/bin/python3 /var/packages/python*/target/bin/python3 2>/dev/null | head -1)
+fi
+if [ -n "$PY" ]; then
+  "$PY" /var/packages/MSSQLBackup/target/bin/install_hooks.py >>/var/packages/MSSQLBackup/var/nginx.log 2>&1 || true
+fi
 exit 0

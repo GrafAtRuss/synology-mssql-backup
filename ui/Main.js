@@ -20,7 +20,7 @@ Ext.define('SYNO.SDS.MSSQLBackup.Main', {
             minWidth: 780,
             minHeight: 480,
             layout: 'fit',
-            help: 'index.html',
+            help: 'MSSQLBackup/index.html',
             items: [
                 new Ext.BoxComponent({
                     height: '100%',
@@ -29,5 +29,13 @@ Ext.define('SYNO.SDS.MSSQLBackup.Main', {
             ]
         }, cfg);
         this.callParent([config]);
+        this.onClickHelp = function () {
+            var topic = 'MSSQLBackup/index.html';
+            try {
+                SYNO.SDS.AppLaunch('SYNO.SDS.HelpBrowser.Application', {topic: topic});
+            } catch (e) {
+                window.open('/webman/help/rus/MSSQLBackup/index.html', 'mssqlbackup-help');
+            }
+        };
     }
 });

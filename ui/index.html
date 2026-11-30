@@ -322,7 +322,7 @@ input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margi
 </div>
 
 <script>
-const API_BASES = ["/webman/3rdparty/MSSQLBackup/api", location.protocol + "//" + location.hostname + ":8088"];
+const API_BASES = ["/webman/3rdparty/MSSQLBackup/api"];
 let API = API_BASES[0];
 let tasks = [];
 let selected = null;
@@ -339,15 +339,15 @@ function esc(s){
 }
 
 async function api(path, opt){
-  let last = new Error("Failed to fetch");
+  let last = new Error("Служба пакета не ответила");
   const order = [API].concat(API_BASES.filter(function(b){ return b !== API; }));
   for (let i = 0; i < order.length; i++) {
     try {
-      const r = await fetch(order[i] + path, opt);
+      const r = await fetch(order[i] + path, Object.assign({credentials: "same-origin"}, opt || {}));
       const t = await r.text();
       let parsed;
       try { parsed = JSON.parse(t); }
-      catch (e) { throw new Error(t.slice(0, 160) || ("HTTP " + r.status)); }
+      catch (e) { throw new Error("Служба не подключена к веб-серверу DSM"); }
       if (!r.ok || parsed.integrity === false) throw new Error(parsed.error || ("HTTP " + r.status));
       API = order[i];
       return parsed;
@@ -454,10 +454,7 @@ function showInfo(){
   const rows = [
     ["Состояние", lic.activated ? "Активирована" : "Не активирована"],
     ["Кому выдана", lic.issued_to || "—"],
-    ["Ключ", lic.key || "—"],
-    ["Серийный номер DSM", lic.serial || "—"],
     ["Срок", lic.expires_at || "бессрочно"],
-    ["Секретный код", lic.secret_code || "—"],
     ["Последняя проверка", fmtTime(lic.checked_at)]
   ];
   document.getElementById("licInfo").innerHTML = rows.map(function(r){

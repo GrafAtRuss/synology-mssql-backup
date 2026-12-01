@@ -2,9 +2,7 @@
 import hashlib, json, os, subprocess, datetime, re, glob, time, threading, fcntl, sys, pwd
 import lic
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse, parse_qs
-from urllib.request import Request, urlopen
 
 VAR = "/var/packages/MSSQLBackup/var"
 TARGET = "/var/packages/MSSQLBackup/target"
@@ -41,7 +39,6 @@ def files_intact():
     return True
 
 INTACT = files_intact()
-_AUTH_OK = {}
 
 def drop_root():
     if os.geteuid() != 0:
@@ -57,35 +54,6 @@ def drop_root():
     os.setuid(user.pw_uid)
     os.environ["HOME"] = VAR
     os.environ["USERPROFILE"] = VAR
-
-def dsm_session_ok(cookie_header):
-    match = re.search(r"(?:^|;\s*)id=([^;]+)", cookie_header or "")
-    if not match:
-        return False
-    sid = match.group(1).strip()
-    if not sid or len(sid) > 256:
-        return False
-    now = time.time()
-    hit = _AUTH_OK.get(sid)
-    if hit and hit > now:
-        return True
-    url = "http://127.0.0.1:5000/webapi/entry.cgi?api=SYNO.Core.Desktop.Timeout&method=check&version=1"
-    try:
-        req = Request(url, headers={"Cookie": cookie_header})
-        with urlopen(req, timeout=4) as resp:
-            payload = json.loads(resp.read().decode("utf-8", "replace") or "{}")
-    except (HTTPError, URLError, OSError, ValueError):
-        return True
-    if payload.get("success") is True:
-        _AUTH_OK[sid] = now + 45
-        if len(_AUTH_OK) > 32:
-            _AUTH_OK.clear()
-            _AUTH_OK[sid] = now + 45
-        return True
-    code = (payload.get("error") or {}).get("code") if isinstance(payload.get("error"), dict) else None
-    if code in (119, 106, 107, 105, 117):
-        return False
-    return True
 
 os.makedirs(VAR, exist_ok=True)
 
@@ -372,9 +340,6 @@ class H(BaseHTTPRequestHandler):
         if not INTACT:
             self._send(503, {"ok": False, "integrity": False, "error": "Файлы пакета изменены. Установите пакет заново из Центра пакетов."})
             return
-        if not dsm_session_ok(self.headers.get("Cookie")):
-            self._send(401, {"ok": False, "error": "Сессия DSM не подтверждена. Обновите страницу входа."})
-            return
         path = urlparse(self.path).path
         if path == "/api/tasks":
             safe = []
@@ -430,9 +395,6 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         if not INTACT:
             self._send(503, {"ok": False, "integrity": False, "error": "Файлы пакета изменены. Установите пакет заново из Центра пакетов."})
-            return
-        if not dsm_session_ok(self.headers.get("Cookie")):
-            self._send(401, {"ok": False, "error": "Сессия DSM не подтверждена. Обновите страницу входа."})
             return
         path = urlparse(self.path).path
         data = self._body()

@@ -49,18 +49,23 @@ pre.log { background:#1e1e1e; color:#d6d6d6; padding:10px; border-radius:4px; ma
 .prog-bar.ok { background:#2f9e44; }
 .mask { position:fixed; inset:0; background:rgba(0,0,0,.35); display:none; align-items:center; justify-content:center; z-index:20; }
 .mask.on { display:flex; }
-.wiz { width:760px; max-width:calc(100vw - 32px); background:#fff; border-radius:4px; box-shadow:0 12px 40px rgba(0,0,0,.28); overflow:hidden; }
+.wiz { width:760px; max-width:calc(100vw - 32px); background:#fff; border-radius:4px; box-shadow:0 12px 40px rgba(0,0,0,.28); overflow:hidden; display:flex; flex-direction:column; }
 .wiz.wide { width:940px; }
-.wiz-body { display:flex; min-height:440px; }
-.rail { width:180px; flex:none; background:#f6f7f9; border-right:1px solid #e5e7eb; padding:8px 0; }
-.rail div { padding:9px 14px; color:#6b7280; font-size:12px; border-left:3px solid transparent; }
-.rail div.on { background:#e8f3fc; color:#0576e8; font-weight:700; border-left-color:#0576e8; }
-.wiz .wiz-body .inner { flex:1; max-height:62vh; }
+.wiz-body { display:flex; flex:none; height:460px; overflow:hidden; }
+.rail { width:180px; flex:none; background:#f6f7f9; border-right:1px solid #e5e7eb; padding:8px 0; overflow:auto; }
+.rail button { display:block; width:100%; text-align:left; padding:9px 14px; color:#6b7280; font-size:12px; border:none; border-left:3px solid transparent; background:transparent; cursor:pointer; }
+.rail button.on { background:#e8f3fc; color:#0576e8; font-weight:700; border-left-color:#0576e8; }
+.wiz .wiz-body .inner { position:relative; flex:1; min-width:0; height:460px; max-height:460px; padding:0; overflow:hidden; display:block; }
 .wiz h2 { margin:0; background:var(--blue); color:#fff; font-size:15px; font-weight:600; padding:12px 16px; display:flex; justify-content:space-between; align-items:center; }
 .wiz h2 button { background:none; border:none; color:#fff; font-size:18px; cursor:pointer; }
-.wiz .inner { padding:16px 18px 8px; max-height:62vh; overflow:auto; }
+.wiz .inner { padding:16px 18px 8px; overflow:auto; max-height:calc(100vh - 180px); }
+.step { display:none !important; }
+.step.on { display:block !important; }
+.wiz-body .step.on { position:absolute; inset:0; overflow:hidden; padding:14px 18px 8px; }
 .wiz .actions { display:flex; justify-content:flex-end; gap:8px; padding:12px 16px; background:#f7f8fa; border-top:1px solid var(--line); }
 .wiz .actions .btn { min-width:88px; }
+.wiz label { margin:6px 0 2px; }
+.hb-note { max-height:132px; overflow:auto; }
 label { display:block; margin:10px 0 4px; font-weight:600; }
 textarea { width:100%; max-width:460px; border:1px solid #cfd4da; border-radius:3px; padding:6px 8px; font-size:13px; font-family:inherit; }
 .row2 { display:flex; gap:8px; max-width:460px; }
@@ -569,9 +574,11 @@ function taskWord(n){
 }
 
 function taskState(t){
-  if (live.running && String(live.task_id) === String(t.id)) return "run";
+  const job = ((live && live.jobs) || []).find(function(j){ return String(j.task_id) === String(t.id); });
+  if (job && job.running) return "run";
   if (t.last_status === "ok") return "ok";
-  if (t.last_status === "error" || t.last_status === "run") return "bad";
+  if (t.last_status === "error") return "bad";
+  if (t.last_status === "run") return "run";
   return "never";
 }
 function stateTitle(t){
@@ -976,10 +983,19 @@ async function createFolder(){
 function closeWiz(){ document.getElementById("mask").classList.remove("on"); }
 const WIZ = ["Сервер","Базы","Папка SQL","Папка NAS","Расписание","Ротация"];
 function showStep(){
-  for (let i=1;i<=6;i++) document.getElementById("s"+i).classList.toggle("on", i===step);
-  document.getElementById("wizTitle").textContent = "Мастер резервирования — " + WIZ[step-1];
-  document.getElementById("wizRail").innerHTML = WIZ.map((title, i) => '<div class="'+(i+1===step?"on":"")+'">'+(i+1)+". "+title+"</div>").join("");
+  for (let i=1;i<=6;i++){
+    const el = document.getElementById("s"+i);
+    const on = i===step;
+    el.classList.toggle("on", on);
+    el.hidden = !on;
+    el.style.setProperty("display", on ? "block" : "none", "important");
+  }
+  document.getElementById("wizTitle").textContent = "Шаг " + step + " из 6. " + WIZ[step-1];
+  document.getElementById("wizRail").innerHTML = WIZ.map((title, i) => '<button type="button" class="'+(i+1===step?"on":"")+'" onclick="goStep('+(i+1)+')">'+(i+1)+". "+title+"</button>").join("");
   document.getElementById("wizNext").textContent = step===6 ? (document.getElementById("runNowOn").checked ? (editing ? "Сохранить и запустить" : "Создать и запустить") : (editing ? "Сохранить" : "Создать")) : "Далее";
+}
+function goStep(n){
+  if (n >= 1 && n < step) { step = n; showStep(); }
 }
 function syncCreateLabel(){
   if (step===6) showStep();
@@ -1108,7 +1124,12 @@ async function deleteTask(){
 let rstep = 1;
 function closeRestore(){ document.getElementById("rmask").classList.remove("on"); }
 function showRStep(){
-  for (let i=1;i<=4;i++) document.getElementById("r"+i).classList.toggle("on", i===rstep);
+  for (let i=1;i<=4;i++){
+    const el = document.getElementById("r"+i);
+    const on = i===rstep;
+    el.classList.toggle("on", on);
+    if (on) el.scrollTop = 0;
+  }
   const titles=["База задачи","Дата копии","Microsoft SQL Server","Куда восстановить"];
   document.getElementById("rTitle").textContent = "Мастер восстановления — " + titles[rstep-1];
   document.getElementById("rNext").textContent = rstep===4 ? "Восстановить" : "Далее";
@@ -1228,10 +1249,11 @@ async function startRestore(){
 async function refreshProgress(){
   try {
     const d = await api("/api/status");
-    const stopped = sawRun && d && !d.running;
+    const prev = live && live.jobs ? live.jobs : [];
     live = d || live;
-    sawRun = !!(d && d.running);
-    if (stopped) {
+    const jobs = (d && d.jobs) || [];
+    const finished = prev.some(function(j){ return j.running && !jobs.some(function(n){ return n.running && String(n.task_id)===String(j.task_id); }); });
+    if (finished) {
       try {
         const all = await api("/api/tasks");
         tasks = all.tasks || tasks;
@@ -1241,21 +1263,22 @@ async function refreshProgress(){
     if (!selected) return;
     const box = document.getElementById("prog");
     if (!box) return;
-    const mine = !d.task_id || String(d.task_id) === String(selected);
-    const fresh = (Date.now()/1000 - (d.updated || 0)) < 1200;
-    if (d.running || stopped) {
+    const job = jobs.find(function(j){ return String(j.task_id) === String(selected); });
+    if (!job) { box.style.display = "none"; return; }
+    const fresh = (Date.now()/1000 - (job.updated || 0)) < 1200;
+    if (job.running) {
       const logs = await api("/api/logs?id="+encodeURIComponent(selected));
       const n = document.getElementById("log");
       if (n && logs.logs) { n.textContent = logs.logs; n.scrollTop = n.scrollHeight; }
     }
-    if (!mine || (!d.running && !fresh)) { box.style.display = "none"; return; }
+    if (!job.running && !fresh) { box.style.display = "none"; return; }
     box.style.display = "block";
-    const pct = Math.max(0, Math.min(100, Number(d.percent) || 0));
+    const pct = Math.max(0, Math.min(100, Number(job.percent) || 0));
     const bar = document.getElementById("progBar");
     bar.style.width = pct + "%";
-    bar.className = "prog-bar" + (d.phase === "error" ? " err" : (d.phase === "done" && !d.running ? " ok" : ""));
+    bar.className = "prog-bar" + (job.phase === "error" ? " err" : (job.phase === "done" && !job.running ? " ok" : ""));
     document.getElementById("progPct").textContent = pct + "%";
-    document.getElementById("progMsg").textContent = d.message || (d.running ? "Выполняется" : "Готово");
+    document.getElementById("progMsg").textContent = job.message || (job.running ? "Выполняется" : "Готово");
   } catch(e) {}
 }
 setInterval(refreshProgress, 2000);

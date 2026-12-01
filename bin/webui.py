@@ -77,13 +77,136 @@ def read_tasks():
 
 def write_tasks(tasks):
     lock_path = TASKS + ".lock"
-    with open(lock_path, "a") as lock:
+    lock = open(lock_path, "a")
+    try:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        tmp = TASKS + ".tmp"
+        try:
+            alive = set(str(item) for item in books.alive_ids())
+        except Exception:
+            alive = set()
+        current = {str(task.get("id")): task for task in read_tasks()}
+        for task in tasks:
+            old = current.get(str(task.get("id") or "")) or {}
+            fresh = old.get("last_status")
+            if fresh in ("ok", "error") and task.get("last_status") in ("run", "", None) and str(task.get("id") or "") not in alive:
+                task["last_status"] = fresh
+                if old.get("last_message"):
+                    task["last_message"] = old.get("last_message")
+                if old.get("last_run"):
+                    task["last_run"] = old.get("last_run")
+        tmp = "%s.%s.tmp" % (TASKS, os.getpid())
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(tasks, f, ensure_ascii=False, indent=2)
         os.replace(tmp, TASKS)
+    finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+
+def task_busy(task_id):
+    try:
+        alive = set(str(item) for item in books.alive_ids())
+    except Exception:
+        return False
+    return str(task_id or "") in alive
+
+def start_backup(task_id):
+    if task_busy(task_id):
+        return False
+    subprocess.Popen(
+        [os.path.join(TARGET, "bin/backup.sh"), str(task_id or "")],
+        env=sql_env())
+    return True
+
+def _state_of(task_id):
+    path = os.path.join(VAR, "state", books._safe_id(task_id) + ".json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+def heal_stuck():
+    try:
+        alive = set(str(item) for item in books.alive_ids())
+    except Exception:
+        return
+    now = time.time()
+    lock = open(TASKS + ".lock", "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        tasks = read_tasks()
+        changed = False
+        for task in tasks:
+            if task.get("last_status") != "run":
+                continue
+            tid = str(task.get("id") or "")
+            if tid in alive:
+                continue
+            state = _state_of(tid)
+            phase = state.get("phase") or ""
+            try:
+                updated = float(state.get("updated") or 0)
+            except (TypeError, ValueError):
+                updated = 0
+            if phase == "done":
+                task["last_status"] = "ok"
+                task["last_message"] = state.get("message") or "Готово без ошибок"
+                changed = True
+                continue
+            if not updated or now - updated < 120:
+                continue
+            task["last_status"] = "error"
+            task["last_message"] = state.get("message") or "Задание прервалось. Если копия уже лежит в папке, её можно восстановить."
+            changed = True
+        if not changed:
+            return
+        tmp = "%s.%s.tmp" % (TASKS, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(tasks, handle, ensure_ascii=False, indent=2)
+        os.replace(tmp, TASKS)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+
+def collect_status():
+    try:
+        alive = set(str(item) for item in books.alive_ids())
+    except Exception:
+        alive = set()
+    folder = os.path.join(VAR, "state")
+    rows = []
+    if os.path.isdir(folder):
+        for name in sorted(os.listdir(folder)):
+            if not name.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(folder, name), encoding="utf-8") as handle:
+                    row = json.load(handle)
+            except Exception:
+                continue
+            if not isinstance(row, dict):
+                continue
+            tid = str(row.get("task_id") or "")
+            phase = row.get("phase") or ""
+            row["running"] = tid in alive and phase not in ("done", "error")
+            rows.append(row)
+    active = [row for row in rows if row.get("running")]
+    primary = {}
+    if active:
+        primary = max(active, key=lambda row: row.get("updated") or 0)
+    elif rows:
+        primary = max(rows, key=lambda row: row.get("updated") or 0)
+    return {
+        "running": bool(active),
+        "jobs": rows,
+        "task_id": primary.get("task_id") or "",
+        "db": primary.get("db") or "",
+        "percent": int(primary.get("percent") or 0),
+        "phase": primary.get("phase") or "",
+        "message": primary.get("message") or "",
+        "updated": primary.get("updated") or 0,
+    }
 
 def task_log_path(task_id):
     safe = re.sub(r"[^A-Za-z0-9_-]", "_", str(task_id or ""))
@@ -245,12 +368,14 @@ def scheduler_loop():
                 key = "%s:%s" % (task.get("id"), slot)
                 if done.get(key):
                     continue
+                if task_busy(task.get("id")):
+                    done[key] = True
+                    changed = True
+                    continue
                 done[key] = True
                 changed = True
                 log("Расписание: запуск «%s»" % (task.get("name") or task.get("id")))
-                subprocess.Popen(
-                    [os.path.join(TARGET, "bin/backup.sh"), str(task.get("id") or "")],
-                    env=sql_env())
+                start_backup(task.get("id"))
             if changed:
                 keys = list(done)[-200:]
                 done = {k: done[k] for k in keys}
@@ -422,6 +547,7 @@ class H(BaseHTTPRequestHandler):
             return
         path = urlparse(self.path).path
         if path == "/api/tasks":
+            heal_stuck()
             safe = []
             for t in read_tasks():
                 c = dict(t)
@@ -443,15 +569,8 @@ class H(BaseHTTPRequestHandler):
             self._send(200, {"logs": text})
             return
         if path == "/api/status":
-            status = {"running": False, "percent": 0, "message": "", "phase": "", "task_id": ""}
-            path_status = os.path.join(VAR, "status.json")
-            if os.path.isfile(path_status):
-                try:
-                    with open(path_status, encoding="utf-8") as f:
-                        status.update(json.load(f))
-                except Exception:
-                    pass
-            self._send(200, status)
+            heal_stuck()
+            self._send(200, collect_status())
             return
         if path == "/api/browse":
             q = parse_qs(urlparse(self.path).query)
@@ -536,7 +655,9 @@ class H(BaseHTTPRequestHandler):
             self._send(200, {"ok": True, "schedule": "Расписание выполняет служба пакета. Планировщик DSM не нужен."})
             return
         if path == "/api/backup":
-            subprocess.Popen([os.path.join(TARGET, "bin/backup.sh"), str(data.get("id") or "")])
+            if not start_backup(data.get("id") or ""):
+                self._send(200, {"ok": False, "msg": "Это задание уже выполняется."})
+                return
             self._send(200, {"ok": True, "msg": "Резервное копирование запущено"})
             return
         if path == "/api/install":

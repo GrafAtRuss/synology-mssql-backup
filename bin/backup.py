@@ -26,7 +26,86 @@ def sqlcmd_bin():
 
 
 STATUS = os.path.join(VAR, "status.json")
-_status_lock = threading.Lock()
+
+def _safe_id(task_id):
+    return re.sub(r"[^A-Za-z0-9_-]", "_", str(task_id or "")) or "x"
+
+def pid_path(task_id):
+    return os.path.join(VAR, "run", _safe_id(task_id) + ".pid")
+
+def mark_running(task_id):
+    folder = os.path.join(VAR, "run")
+    os.makedirs(folder, exist_ok=True)
+    path = pid_path(task_id)
+    payload = ("%s\n%s\n" % (os.getpid(), task_id)).encode("utf-8")
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            try:
+                pid = int(open(path, encoding="utf-8").read().splitlines()[0] or "0")
+            except Exception:
+                pid = 0
+            if _pid_alive(pid) and pid != os.getpid():
+                return False
+            try:
+                os.remove(path)
+            except OSError:
+                return False
+            continue
+        else:
+            try:
+                os.write(fd, payload)
+            finally:
+                os.close(fd)
+            return True
+    return False
+
+def clear_running(task_id):
+    path = pid_path(task_id)
+    try:
+        pid = int(open(path, encoding="utf-8").read().splitlines()[0] or "0")
+    except Exception:
+        return
+    if pid != os.getpid():
+        return
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+def _pid_alive(pid):
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+def alive_ids():
+    folder = os.path.join(VAR, "run")
+    found = []
+    if not os.path.isdir(folder):
+        return found
+    for name in os.listdir(folder):
+        if not name.endswith(".pid"):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            lines = open(path, encoding="utf-8").read().splitlines()
+            pid = int(lines[0] or "0")
+            real = lines[1] if len(lines) > 1 else name[:-4]
+        except Exception:
+            pid, real = 0, name[:-4]
+        if _pid_alive(pid):
+            found.append(str(real))
+        else:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+    return found
 
 def notify(text):
     title = "Synology Microsoft SQL Backup & Restore"
@@ -40,9 +119,10 @@ def notify(text):
         pass
 
 def set_status(**kw):
+    task_id = str(kw.get("task_id") or "")
     data = {
         "running": bool(kw.get("running")),
-        "task_id": str(kw.get("task_id") or ""),
+        "task_id": task_id,
         "db": kw.get("db") or "",
         "percent": int(kw.get("percent") or 0),
         "phase": kw.get("phase") or "",
@@ -50,12 +130,13 @@ def set_status(**kw):
         "updated": time.time(),
     }
     try:
-        os.makedirs(VAR, exist_ok=True)
-        with _status_lock:
-            tmp = STATUS + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False)
-            os.replace(tmp, STATUS)
+        folder = os.path.join(VAR, "state")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, _safe_id(task_id) + ".json")
+        tmp = "%s.%s.tmp" % (path, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False)
+        os.replace(tmp, path)
     except Exception:
         pass
 
@@ -77,35 +158,42 @@ def log(msg):
 def update_task_result(task_id, status, message=""):
     if not task_id:
         return
-    lock_path = TASKS + ".lock"
+    lock = None
     try:
         os.makedirs(VAR, exist_ok=True)
-        with open(lock_path, "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            try:
-                with open(TASKS, encoding="utf-8") as f:
-                    tasks = json.load(f)
-            except Exception:
-                return
-            if not isinstance(tasks, list):
-                return
-            found = False
-            for t in tasks:
-                if str(t.get("id")) == str(task_id):
-                    t["last_status"] = status
-                    t["last_run"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    t["last_message"] = (message or "")[:300]
-                    found = True
-                    break
-            if not found:
-                return
-            tmp = TASKS + ".run.tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(tasks, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, TASKS)
-            fcntl.flock(lock, fcntl.LOCK_UN)
+        lock = open(TASKS + ".lock", "a")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(TASKS, encoding="utf-8") as handle:
+                tasks = json.load(handle)
+        except Exception:
+            return
+        if not isinstance(tasks, list):
+            return
+        found = False
+        for task in tasks:
+            if str(task.get("id")) != str(task_id):
+                continue
+            task["last_status"] = status
+            task["last_run"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            task["last_message"] = (message or "")[:300]
+            found = True
+            break
+        if not found:
+            return
+        tmp = "%s.%s.tmp" % (TASKS, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(tasks, handle, ensure_ascii=False, indent=2)
+        os.replace(tmp, TASKS)
     except Exception:
-        pass
+        return
+    finally:
+        if lock is not None:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            except Exception:
+                pass
+            lock.close()
 
 def sql_ident(name):
     if not re.match(r"^[A-Za-z0-9_#$@][A-Za-z0-9_#$@ .-]{0,120}$", name or ""):
@@ -133,15 +221,11 @@ def smb_bin():
 
 def smb_conf():
     os.makedirs(VAR, exist_ok=True)
-    path = os.path.join(VAR, "smb.conf")
+    path = os.path.join(VAR, "smb-%s.conf" % os.getpid())
     content = "[global]\nclient min protocol = SMB2\nclient max protocol = SMB3\n"
-    try:
-        current = open(path, encoding="utf-8").read()
-    except Exception:
-        current = ""
-    if current != content:
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(content)
+    if not os.path.isfile(path):
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(content)
     return path
 
 def smb_noise(text):
@@ -696,34 +780,40 @@ def main():
         name = task.get("name") or task.get("host") or "task"
         dbs = task.get("dbs") or []
         use_log(task.get("id"))
-        log("=== Задача %s ===" % name)
-        update_task_result(task.get("id"), "run", "Выполняется")
-        set_status(running=True, task_id=task.get("id"), percent=0, phase="start", message="Запуск «%s»" % name)
-        task_rc = 0
-        if not dbs:
-            task_rc = 1
-            log("В задаче нет баз")
-        for i, db in enumerate(dbs):
-            try:
-                backup_one(task, db, i, len(dbs) or 1)
-            except Exception as e:
-                task_rc = 1
-                log("Ошибка %s: %s" % (db, e))
-        if task_rc:
-            rc = 1
-            log("Готово с ошибками")
-            notify("Задание «%s»: готово с ошибками" % name)
-            update_task_result(task.get("id"), "error", "Готово с ошибками")
-            set_status(running=False, task_id=task.get("id"), percent=100, phase="error", message="Готово с ошибками")
-        else:
-            log("Готово без ошибок")
-            notify("Задание «%s»: готово без ошибок" % name)
-            update_task_result(task.get("id"), "ok", "Готово без ошибок")
-            set_status(running=False, task_id=task.get("id"), percent=100, phase="done", message="Готово без ошибок")
+        if not mark_running(task.get("id")):
+            log("Задание «%s» уже выполняется, повторный запуск пропущен" % name)
+            continue
         try:
-            write_task_book(task)
-        except Exception as e:
-            log("Не удалось записать файл задания рядом с копиями: %s" % e)
+            log("=== Задача %s ===" % name)
+            update_task_result(task.get("id"), "run", "Выполняется")
+            set_status(running=True, task_id=task.get("id"), percent=0, phase="start", message="Запуск «%s»" % name)
+            task_rc = 0
+            if not dbs:
+                task_rc = 1
+                log("В задаче нет баз")
+            for i, db in enumerate(dbs):
+                try:
+                    backup_one(task, db, i, len(dbs) or 1)
+                except Exception as e:
+                    task_rc = 1
+                    log("Ошибка %s: %s" % (db, e))
+            if task_rc:
+                rc = 1
+                log("Готово с ошибками")
+                notify("Задание «%s»: готово с ошибками" % name)
+                update_task_result(task.get("id"), "error", "Готово с ошибками")
+                set_status(running=False, task_id=task.get("id"), percent=100, phase="error", message="Готово с ошибками")
+            else:
+                log("Готово без ошибок")
+                notify("Задание «%s»: готово без ошибок" % name)
+                update_task_result(task.get("id"), "ok", "Готово без ошибок")
+                set_status(running=False, task_id=task.get("id"), percent=100, phase="done", message="Готово без ошибок")
+            try:
+                write_task_book(task)
+            except Exception as e:
+                log("Не удалось записать файл задания рядом с копиями: %s" % e)
+        finally:
+            clear_running(task.get("id"))
     return rc
 
 if __name__ == "__main__":

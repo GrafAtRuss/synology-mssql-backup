@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import hashlib, json, os, subprocess, datetime, re, glob, time, threading, fcntl, sys, pwd
 import lic
+import backup as books
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -313,6 +314,85 @@ def run_sql(host, port, user, password, query, timeout=25):
         return 1, "", str(e)
     return p.returncode, p.stdout or "", (p.stderr or p.stdout or "").strip()
 
+def human_sql(text):
+    raw = (text or "").strip()
+    low = raw.lower()
+    if "18456" in raw or "login failed" in low or "ошибка входа" in low:
+        return "Пользователь или пароль не подошли."
+    if "timeout" in low or "network" in low or "недоступ" in low or "error occurred while establishing" in low:
+        return "Сервер Microsoft SQL не отвечает. Проверьте адрес и порт 1433."
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    return (lines[-1] if lines else "Нет подключения к серверу.")[:400]
+
+
+def import_folder(directory):
+    folder = os.path.realpath(directory or "")
+    found = books.read_books(folder)
+    if not found:
+        return {"ok": False, "msg": "В этой папке нет файла задания. Он создаётся сам рядом с копиями .bak.gz, когда задание сохранено."}
+    prev = read_tasks()
+    by_key = {}
+    for task in prev:
+        by_key[(task.get("file_prefix") or "", os.path.realpath(task.get("nas_dir") or ""))] = task
+    names = {str(task.get("name") or "") for task in prev}
+    added = []
+    replaced = []
+    ready = 0
+    for book in found:
+        src = dict(book.get("task") or {})
+        if not src.get("host") or not src.get("nas_dir"):
+            return {"ok": False, "msg": "В файле задания нет сервера или папки назначения."}
+        src["nas_dir"] = folder
+        key = (src.get("file_prefix") or "", folder)
+        old = by_key.get(key)
+        if old:
+            src["id"] = old.get("id")
+            src["name"] = old.get("name") or src.get("name")
+            replaced.append(src)
+        else:
+            src["id"] = "%s-%s" % (int(time.time() * 1000), len(added))
+            name = (src.get("name") or src.get("host") or "Задание").strip() or "Задание"
+            if name in names:
+                base = name
+                name = base + " (копия)"
+                n = 2
+                while name in names:
+                    name = "%s (копия %s)" % (base, n)
+                    n += 1
+            names.add(name)
+            src["name"] = name
+            src["last_status"] = ""
+            src["last_run"] = ""
+            src["last_message"] = ""
+            added.append(src)
+        for row in book.get("archives") or []:
+            if os.path.isfile(os.path.join(folder, row.get("file") or "")):
+                ready += 1
+    merged = []
+    replaced_ids = {str(task.get("id")) for task in replaced}
+    for task in prev:
+        if str(task.get("id")) in replaced_ids:
+            continue
+        merged.append(task)
+    merged.extend(replaced)
+    merged.extend(added)
+    allowed, why = lic.allows_task_list(merged, prev)
+    if not allowed:
+        return {"ok": False, "msg": why}
+    write_tasks(merged)
+    for task in replaced + added:
+        try:
+            books.write_task_book(task)
+        except Exception:
+            pass
+    touched = replaced + added
+    if len(touched) == 1:
+        msg = "Задание «%s» подключено. Готовых копий в папке: %s. Их можно восстанавливать сразу." % (touched[0].get("name"), ready)
+    else:
+        msg = "Подключено заданий: %s. Готовых копий: %s." % (len(touched), ready)
+    return {"ok": True, "msg": msg, "id": touched[0].get("id"), "count": len(touched), "archives": ready}
+
+
 class H(BaseHTTPRequestHandler):
     def _send(self, code, obj):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -387,23 +467,6 @@ class H(BaseHTTPRequestHandler):
             q = parse_qs(urlparse(self.path).query)
             self._send(200, list_versions((q.get("dir") or [""])[0], (q.get("db") or [""])[0]))
             return
-        if path == "/api/export":
-            q = parse_qs(urlparse(self.path).query)
-            tid = (q.get("id") or [""])[0]
-            task = task_by_id(tid)
-            if not task:
-                self._send(404, {"ok": False, "error": "Задание не найдено"})
-                return
-            payload = {"kind": "synology-mssql-backup-task", "version": 1, "tasks": [task]}
-            body = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
-            safe = re.sub(r"[^0-9A-Za-z._-]+", "_", task.get("name") or "task").strip("._") or "task"
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Disposition", 'attachment; filename="MSSQLBackup-%s.json"' % safe)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
         if path == "/api/license":
             self._send(200, lic.refresh(False))
             return
@@ -429,7 +492,7 @@ class H(BaseHTTPRequestHandler):
                 data.get("user", ""), fill_secret(data, "pass"),
                 "SET NOCOUNT ON; SELECT name FROM sys.databases WHERE database_id > 4 AND state = 0 ORDER BY name;")
             if code != 0:
-                self._send(200, {"dbs": [], "error": err or out or ("код %s" % code)})
+                self._send(200, {"dbs": [], "error": human_sql(err or out or ("код %s" % code))})
                 return
             dbs = parse_dbs(out)
             self._send(200, {"dbs": dbs})
@@ -452,11 +515,18 @@ class H(BaseHTTPRequestHandler):
                     t["pass"] = old.get("pass", "")
                 if t.get("smb_pass") == "********" and old:
                     t["smb_pass"] = old.get("smb_pass", "")
+                if not t.get("file_prefix"):
+                    t["file_prefix"] = old.get("file_prefix") or ("job" + re.sub(r"\D", "", tid)[-12:] or "job")
                 for key in ("last_status", "last_run", "last_message"):
                     if not t.get(key) and old.get(key):
                         t[key] = old.get(key)
                 cleaned.append(t)
             write_tasks(cleaned)
+            for task in cleaned:
+                try:
+                    books.write_task_book(task)
+                except Exception as exc:
+                    log("book: %s" % exc)
             gone = set(prev) - {str(t.get("id") or "") for t in cleaned}
             for tid in gone:
                 try:
@@ -487,50 +557,7 @@ class H(BaseHTTPRequestHandler):
                 self._send(200, {"ok": False, "msg": "Не удалось подготовить подключение к Microsoft SQL Server. Перезапустите пакет."})
             return
         if path == "/api/import":
-            incoming = []
-            if isinstance(data, dict) and data.get("kind") == "synology-mssql-backup-task":
-                if isinstance(data.get("tasks"), list):
-                    incoming = [item for item in data["tasks"] if isinstance(item, dict)]
-                elif isinstance(data.get("task"), dict):
-                    incoming = [data["task"]]
-            if not incoming:
-                self._send(200, {"ok": False, "msg": "Файл не является заданием этого пакета. Экспортируйте его кнопкой «Экспортировать»."})
-                return
-            prev = read_tasks()
-            names = {str(t.get("name") or "") for t in prev}
-            added = []
-            for i, src in enumerate(incoming):
-                item = dict(src)
-                item["id"] = "%s-%s" % (int(time.time() * 1000), i)
-                name = (item.get("name") or item.get("host") or "Задание").strip() or "Задание"
-                if name in names:
-                    base = name
-                    name = base + " (копия)"
-                    n = 2
-                    while name in names:
-                        name = "%s (копия %s)" % (base, n)
-                        n += 1
-                names.add(name)
-                item["name"] = name
-                item["last_status"] = ""
-                item["last_run"] = ""
-                item["last_message"] = ""
-                if not item.get("host") or not item.get("nas_dir"):
-                    self._send(200, {"ok": False, "msg": "В файле нет сервера или папки назначения."})
-                    return
-                added.append(item)
-            merged = prev + added
-            allowed, why = lic.allows_task_list(merged, prev)
-            if not allowed:
-                self._send(200, {"ok": False, "msg": why})
-                return
-            write_tasks(merged)
-            count = len(added)
-            if count == 1:
-                msg = "Задание «%s» добавлено. Проверьте сервер и папку на этом NAS." % added[0]["name"]
-            else:
-                msg = "Добавлено заданий: %s. Проверьте сервер и папки на этом NAS." % count
-            self._send(200, {"ok": True, "msg": msg, "id": added[0]["id"], "count": count})
+            self._send(200, import_folder(data.get("dir") or ""))
             return
         if path == "/api/restore":
             bak = os.path.realpath(data.get("bak") or "")

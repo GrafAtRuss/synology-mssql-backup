@@ -551,6 +551,118 @@ def restore_job(job):
             except Exception as e:
                 log("Не удалось удалить временный файл на сервере: %s" % e)
 
+def book_name(task):
+    raw = task.get("file_prefix") or ("job" + re.sub(r"\D", "", str(task.get("id") or ""))[-12:])
+    safe = re.sub(r"[^A-Za-z0-9_-]", "", str(raw))[:40] or "job"
+    return safe + ".mssqlbackup.json"
+
+
+def _stamp_of(name):
+    found = re.search(r"_(\d{8})_(\d{6})\.bak", name)
+    if not found:
+        return "", name
+    ymd, hms = found.group(1), found.group(2)
+    label = "%s.%s.%s %s:%s" % (ymd[6:8], ymd[4:6], ymd[0:4], hms[0:2], hms[2:4])
+    return ymd + hms, label
+
+
+def collect_archives(folder, task):
+    rows = []
+    if not folder or not os.path.isdir(folder):
+        return rows
+    dbs = list(task.get("dbs") or [])
+    safe_dbs = [re.sub(r"[^A-Za-z0-9_.-]", "_", db) for db in dbs]
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return rows
+    for name in names:
+        low = name.lower()
+        if not (low.endswith(".bak") or low.endswith(".bak.gz")):
+            continue
+        matched = ""
+        for db, safe in zip(dbs, safe_dbs):
+            if name.startswith(safe + "_"):
+                matched = db
+                break
+        if dbs and not matched:
+            continue
+        path = os.path.join(folder, name)
+        if not os.path.isfile(path):
+            continue
+        stamp, label = _stamp_of(name)
+        rows.append({
+            "file": name,
+            "db": matched,
+            "label": label,
+            "size": os.path.getsize(path),
+            "stamp": stamp,
+        })
+    rows.sort(key=lambda item: item.get("stamp") or "", reverse=True)
+    return rows
+
+
+def _task_from_disk(task):
+    tid = str(task.get("id") or "")
+    try:
+        with open(TASKS, encoding="utf-8") as handle:
+            tasks = json.load(handle)
+    except Exception:
+        return dict(task)
+    for item in tasks:
+        if str(item.get("id")) == tid:
+            return item
+    return dict(task)
+
+
+def write_task_book(task):
+    folder = os.path.realpath(task.get("nas_dir") or "")
+    if not folder.startswith("/volume"):
+        return ""
+    fresh = _task_from_disk(task)
+    if not fresh.get("nas_dir"):
+        fresh["nas_dir"] = folder
+    if not fresh.get("file_prefix"):
+        fresh["file_prefix"] = task.get("file_prefix") or ("job" + re.sub(r"\D", "", str(fresh.get("id") or ""))[-12:])
+    os.makedirs(folder, exist_ok=True)
+    payload = {
+        "kind": "synology-mssql-backup-task",
+        "version": 2,
+        "task": fresh,
+        "archives": collect_archives(folder, fresh),
+    }
+    dest = os.path.join(folder, book_name(fresh))
+    tmp = dest + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+    os.replace(tmp, dest)
+    log("Файл задания записан рядом с копиями: %s (%s)" % (os.path.basename(dest), len(payload["archives"])))
+    return dest
+
+
+def read_books(folder):
+    folder = os.path.realpath(folder or "")
+    if not folder.startswith("/volume") or not os.path.isdir(folder):
+        return []
+    found = []
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    for name in names:
+        if not name.endswith(".mssqlbackup.json"):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except Exception:
+            continue
+        if isinstance(data, dict) and data.get("kind") == "synology-mssql-backup-task" and isinstance(data.get("task"), dict):
+            found.append(data)
+    return found
+
+
 def main():
     if len(sys.argv) > 2 and sys.argv[1] == "--restore":
         req = sys.argv[2]
@@ -608,6 +720,10 @@ def main():
             notify("Задание «%s»: готово без ошибок" % name)
             update_task_result(task.get("id"), "ok", "Готово без ошибок")
             set_status(running=False, task_id=task.get("id"), percent=100, phase="done", message="Готово без ошибок")
+        try:
+            write_task_book(task)
+        except Exception as e:
+            log("Не удалось записать файл задания рядом с копиями: %s" % e)
     return rc
 
 if __name__ == "__main__":

@@ -36,11 +36,11 @@ Ext.define('SYNO.SDS.MSSQLBackup.Main', {
             } catch (e) {}
             var win = new Ext.Window({
                 title: 'Synology Microsoft SQL Backup & Restore',
-                width: 840,
-                height: 600,
+                width: 920,
+                height: 640,
                 modal: true,
                 layout: 'fit',
-                html: '<iframe title="Справка" src="/webman/3rdparty/MSSQLBackup/help/' + lang + '/index.html" style="width:100%;height:100%;border:0;background:#fff;"></iframe>'
+                html: '<iframe title="Справка" src="/webman/3rdparty/MSSQLBackup/help/' + lang + '/viewer.html" style="width:100%;height:100%;border:0;background:#fff;"></iframe>'
             });
             win.show();
         };

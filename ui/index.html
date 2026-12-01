@@ -50,6 +50,12 @@ pre.log { background:#1e1e1e; color:#d6d6d6; padding:10px; border-radius:4px; ma
 .mask { position:fixed; inset:0; background:rgba(0,0,0,.35); display:none; align-items:center; justify-content:center; z-index:20; }
 .mask.on { display:flex; }
 .wiz { width:760px; max-width:calc(100vw - 32px); background:#fff; border-radius:4px; box-shadow:0 12px 40px rgba(0,0,0,.28); overflow:hidden; }
+.wiz.wide { width:940px; }
+.wiz-body { display:flex; min-height:440px; }
+.rail { width:180px; flex:none; background:#f6f7f9; border-right:1px solid #e5e7eb; padding:8px 0; }
+.rail div { padding:9px 14px; color:#6b7280; font-size:12px; border-left:3px solid transparent; }
+.rail div.on { background:#e8f3fc; color:#0576e8; font-weight:700; border-left-color:#0576e8; }
+.wiz .wiz-body .inner { flex:1; max-height:62vh; }
 .wiz h2 { margin:0; background:var(--blue); color:#fff; font-size:15px; font-weight:600; padding:12px 16px; display:flex; justify-content:space-between; align-items:center; }
 .wiz h2 button { background:none; border:none; color:#fff; font-size:18px; cursor:pointer; }
 .wiz .inner { padding:16px 18px 8px; max-height:62vh; overflow:auto; }
@@ -125,8 +131,7 @@ input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margi
     </div>
     <div class="tasks" id="taskList"><div class="empty">Нет задач.<br>Нажмите + чтобы создать.</div></div>
     <div class="side-foot">
-      <button type="button" onclick="document.getElementById('impFile').click()">Импортировать задание</button>
-      <input id="impFile" type="file" accept="application/json,.json" hidden onchange="importTaskFile(this)">
+      <button type="button" onclick="openConnect()">Подключить папку</button>
     </div>
   </aside>
   <section class="main">
@@ -139,17 +144,18 @@ input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margi
 </div>
 
 <div class="mask" id="mask">
-  <div class="wiz">
+  <div class="wiz wide">
     <h2><span id="wizTitle">Мастер резервирования</span><button onclick="closeWiz()">×</button></h2>
-    <div class="inner">
+    <div class="wiz-body">
+      <div class="rail" id="wizRail"></div>
+      <div class="inner">
       <div class="step on" id="s1">
         <label>Имя задачи</label><input id="w_name" placeholder="Бухгалтерия">
-        <label>Хост SQL Server</label><input id="w_host" placeholder="192.168.1.10">
+        <label>Сервер Microsoft SQL</label><input id="w_host" placeholder="192.168.1.10">
         <label>Порт</label><input id="w_port" value="1433">
         <label>Пользователь</label><input id="w_user">
         <label>Пароль</label><input id="w_pass" type="password">
-        <div style="margin-top:12px"><button class="btn sec" onclick="testConn()">Проверить и загрузить базы</button></div>
-        <div id="connMsg" class="hint"></div>
+        <div id="connMsg" class="hint">Дальше откроется отдельное окно со списком баз. Список появится только после входа на сервер.</div>
       </div>
       <div class="step" id="s2">
         <div class="tree">
@@ -159,6 +165,9 @@ input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margi
           </div>
           <div class="tree-body" id="dbList"></div>
         </div>
+        <div class="hint">Отметьте базы этого сервера. Папка и расписание настраиваются в следующих окнах.</div>
+      </div>
+      <div class="step" id="s3">
         <label>Папка на SQL Server (локальный диск службы SQL)</label>
         <input id="w_sql" value="C:\SQLBackups">
         <div class="hint">Локальный диск SQL Server, не UNC. Если папки нет, пакет попробует создать её. Диск (например D:) должен существовать, а у входа SQL — право на xp_create_subdir.</div>
@@ -166,6 +175,8 @@ input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margi
         <input id="w_share" placeholder="\\192.168.1.10\SQLBackups">
         <label>Пользователь SMB</label><input id="w_suser">
         <label>Пароль SMB</label><input id="w_spass" type="password">
+      </div>
+      <div class="step" id="s4">
         <label>Папка на NAS</label>
         <div class="tree">
           <div class="tree-head">
@@ -174,14 +185,14 @@ input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margi
           </div>
           <div class="tree-body" id="nasList"></div>
         </div>
-        <div class="hint">Выбрано: <b id="nasChosen">не выбрано</b>. Щелкните папку, стрелка открывает её.</div>
+        <div class="hint">Выбрано: <b id="nasChosen">не выбрано</b>. Сюда попадут архивы .bak.gz и файл задания — его можно перенести на другой NAS вместе с папкой.</div>
         <div class="mkdir">
           <input id="newFolder" placeholder="Имя новой папки">
           <button type="button" class="btn sec" onclick="createFolder()">Создать папку</button>
         </div>
         <input type="hidden" id="w_nas" value="">
       </div>
-      <div class="step" id="s3">
+      <div class="step" id="s5">
         <label class="hb-check"><input type="checkbox" id="schedOn" checked onchange="toggleBlock('schedBox', this.checked)"> Включить расписание резервного копирования</label>
         <div id="schedBox">
           <div class="hb-label">Запускать в следующие дни</div>
@@ -205,7 +216,7 @@ input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margi
           </div>
         </div>
       </div>
-      <div class="step" id="s4">
+      <div class="step" id="s6">
         <label class="hb-check"><input type="checkbox" id="rotOn" checked onchange="toggleBlock('rotBox', this.checked)"> Включить ротацию резервных копий</label>
         <div id="rotBox">
           <label class="hb-radio"><input type="radio" name="rot" value="count" checked onchange="markRot()"> С самых ранних версий</label>
@@ -229,10 +240,30 @@ input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margi
         <label class="hb-check" style="margin-top:16px"><input type="checkbox" id="runNowOn" checked onchange="syncCreateLabel()"> <span id="runNowLabel">Запустить резервное копирование сразу после создания</span></label>
         <div id="saveMsg" class="hint"></div>
       </div>
+      </div>
     </div>
     <div class="actions">
       <button class="btn sec" onclick="wizPrev()">Назад</button>
       <button class="btn" id="wizNext" onclick="wizNext()">Далее</button>
+    </div>
+  </div>
+</div>
+
+<div class="mask" id="cmask">
+  <div class="wiz">
+    <h2>Подключить папку с копиями<button type="button" onclick="closeConnect()">×</button></h2>
+    <div class="inner">
+      <div class="hint" style="margin-top:0">Выберите папку, в которой уже лежат архивы .bak.gz. Файл задания хранится там же, отдельно его экспортировать не нужно.</div>
+      <div class="tree" style="margin-top:10px">
+        <div class="tree-head"><span id="conPath">Общие папки</span><button type="button" class="btn sec" onclick="pickConnect()">Выбрать</button></div>
+        <div class="tree-body" id="conList"></div>
+      </div>
+      <div class="hint">Выбрано: <b id="conChosen">не выбрано</b></div>
+      <input type="hidden" id="conDir" value="">
+    </div>
+    <div class="actions">
+      <button class="btn sec" type="button" onclick="closeConnect()">Закрыть</button>
+      <button class="btn" type="button" onclick="connectFolder()">Подключить</button>
     </div>
   </div>
 </div>
@@ -364,33 +395,52 @@ function notice(text){
 }
 function closeNotice(){ document.getElementById("nmask").classList.remove("on"); }
 function openHelp(){
-  document.getElementById("helpFrame").src = "help/rus/index.html?_ts=" + Date.now();
+  document.getElementById("helpFrame").src = "help/rus/viewer.html?_ts=" + Date.now();
   document.getElementById("hmask").classList.add("on");
 }
 function closeHelp(){ document.getElementById("hmask").classList.remove("on"); }
-function exportTask(){
-  const t = tasks.find(x => x.id===selected);
-  if (!t) { notice("Сначала выберите задание."); return; }
-  const a = document.createElement("a");
-  a.href = API + "/api/export?id=" + encodeURIComponent(t.id);
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  notice("Файл задания сохранён в загрузках браузера. Перенесите его на другой NAS с DSM и нажмите «Импортировать задание». Папку с копиями .bak скопируйте отдельно. В файле есть пароли подключения — храните его как пароль.");
+function openConnect(){
+  document.getElementById("conDir").value = "";
+  document.getElementById("conChosen").textContent = "не выбрано";
+  document.getElementById("cmask").classList.add("on");
+  loadConnect("/");
 }
-async function importTaskFile(input){
-  const file = input.files && input.files[0];
-  input.value = "";
-  if (!file) return;
-  let data;
-  try { data = JSON.parse(await file.text()); }
-  catch (e) { notice("Это не файл задания. Нужен файл, сохранённый кнопкой «Экспортировать»."); return; }
+function closeConnect(){ document.getElementById("cmask").classList.remove("on"); }
+async function loadConnect(path){
+  const box = document.getElementById("conList");
+  box.innerHTML = '<div class="hint" style="padding:10px">Загрузка…</div>';
   try {
-    const d = await api("/api/import", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(data)});
-    if (!d.ok) { notice(d.msg || "Задание не добавлено."); if ((d.msg||"").indexOf("активац")>=0) openLicense(); return; }
+    const d = await api("/api/browse?path="+encodeURIComponent(path||"/"));
+    document.getElementById("conPath").textContent = (!d.path || d.path==="/") ? "Общие папки" : d.path;
+    window._conPath = d.path || "/";
+    let html = "";
+    if (d.parent) html += '<div class="frow" onclick=\'loadConnect('+JSON.stringify(d.parent)+')\'><span>Наверх</span></div>';
+    (d.items||[]).forEach(it => {
+      html += '<div class="frow" onclick=\'selectConnect('+JSON.stringify(it.path)+')\'><span>'+esc(it.name)+'</span><span class="open" onclick=\'event.stopPropagation();loadConnect('+JSON.stringify(it.path)+')\'>›</span></div>';
+    });
+    if (d.error) html += '<div class="err" style="padding:8px">'+esc(d.error)+'</div>';
+    box.innerHTML = html || '<div class="hint" style="padding:10px">Папок нет. Эту папку можно выбрать.</div>';
+  } catch(e) { box.innerHTML = '<div class="err" style="padding:8px">'+esc(e.message)+'</div>'; }
+}
+function selectConnect(path){
+  if (!path.startsWith("/volume")) return;
+  document.getElementById("conDir").value = path;
+  document.getElementById("conChosen").textContent = path;
+}
+function pickConnect(){
+  const path = window._conPath || "";
+  if (path.startsWith("/volume")) selectConnect(path);
+}
+async function connectFolder(){
+  const dir = document.getElementById("conDir").value || (window._conPath||"");
+  if (!dir.startsWith("/volume")) { notice("Выберите папку на томе NAS."); return; }
+  try {
+    const d = await api("/api/import", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({dir: dir})});
+    if (!d.ok) { notice(d.msg || "Папка не подключена."); if ((d.msg||"").indexOf("активац")>=0) openLicense(); return; }
+    closeConnect();
     await reloadAll();
     if (d.id) showTask(d.id);
-    notice(d.msg || "Задание добавлено. Проверьте сервер и папку на этом NAS.");
+    notice(d.msg || "Задание подключено.");
   } catch(e) { notice(e.message); }
 }
 
@@ -553,7 +603,7 @@ function showTask(id){
   document.getElementById("main").innerHTML =
     '<div class="banner"><div class="badge">&#128337;</div><div style="flex:1"><b>'+esc(t.name||"Задача")+'</b>'+
     '<div class="hint">Последний запуск смотрите в журнале. SQL пишет файл локально, NAS забирает его по SMB.</div>'+
-    '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" onclick="runNow(\''+esc(t.id)+'\')">Резервировать сейчас</button><button class="btn sec" onclick="editTask()">Изменить</button><button class="btn sec" onclick="openRestore()">Восстановить</button><button class="btn sec" onclick="deleteTask()">Удалить</button><button class="btn sec" onclick="exportTask()">Экспортировать</button></div>'+
+    '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" onclick="runNow(\''+esc(t.id)+'\')">Резервировать сейчас</button><button class="btn sec" onclick="editTask()">Изменить</button><button class="btn sec" onclick="openRestore()">Восстановить</button><button class="btn sec" onclick="deleteTask()">Удалить</button></div>'+
     '<div class="prog" id="prog" style="display:none"><div class="prog-top"><span id="progMsg">Ожидание</span><b id="progPct">0%</b></div><div class="prog-track"><div class="prog-bar" id="progBar"></div></div></div></div></div>'+
     '<div class="grid"><div class="card"><h3>Источник</h3><div class="pad kv"><div>Хост</div><div>'+esc(t.host)+':'+esc(t.port)+'</div><div>Базы</div><div>'+esc((t.dbs||[]).join(", ")||"—")+'</div><div>Папка SQL</div><div>'+esc(t.sql_dir)+'</div></div></div>'+
     '<div class="card"><h3>Назначение</h3><div class="pad kv"><div>SMB</div><div>'+esc(t.smb_share||"—")+'</div><div>Папка NAS</div><div>'+esc(t.nas_dir)+'</div><div>Ротация</div><div>'+esc(rotText(t))+'</div><div>Расписание</div><div>'+esc(schedText(t))+'</div></div></div></div>'+
@@ -924,14 +974,15 @@ async function createFolder(){
   } catch(e) { notice(e.message); }
 }
 function closeWiz(){ document.getElementById("mask").classList.remove("on"); }
+const WIZ = ["Сервер","Базы","Папка SQL","Папка NAS","Расписание","Ротация"];
 function showStep(){
-  for (let i=1;i<=4;i++) document.getElementById("s"+i).classList.toggle("on", i===step);
-  const titles=["Подключение","Базы и хранилище","Расписание","Ротация"];
-  document.getElementById("wizTitle").textContent = "Мастер резервирования — " + titles[step-1];
-  document.getElementById("wizNext").textContent = step===4 ? (document.getElementById("runNowOn").checked ? (editing ? "Сохранить и запустить" : "Создать и запустить") : (editing ? "Сохранить" : "Создать")) : "Далее";
+  for (let i=1;i<=6;i++) document.getElementById("s"+i).classList.toggle("on", i===step);
+  document.getElementById("wizTitle").textContent = "Мастер резервирования — " + WIZ[step-1];
+  document.getElementById("wizRail").innerHTML = WIZ.map((title, i) => '<div class="'+(i+1===step?"on":"")+'">'+(i+1)+". "+title+"</div>").join("");
+  document.getElementById("wizNext").textContent = step===6 ? (document.getElementById("runNowOn").checked ? (editing ? "Сохранить и запустить" : "Создать и запустить") : (editing ? "Сохранить" : "Создать")) : "Далее";
 }
 function syncCreateLabel(){
-  if (step===4) showStep();
+  if (step===6) showStep();
 }
 function renderDbs(dbs) {
   const el = document.getElementById("dbList");
@@ -956,13 +1007,20 @@ function toggleAll(box) {
   updCount();
 }
 function wizPrev(){ if(step>1){ step--; showStep(); } else closeWiz(); }
-function wizNext(){ if(step<4){ step++; showStep(); } else saveTask(); }
+function wizNext(){
+  if (step===1) { testConn(); return; }
+  if (step===2 && !document.querySelector(".dbchk:checked")) { notice("Отметьте хотя бы одну базу."); return; }
+  if (step===4 && !document.getElementById("w_nas").value.startsWith("/volume")) { notice("Выберите папку на NAS."); return; }
+  if (step<6) { step++; showStep(); return; }
+  saveTask();
+}
 
 async function testConn(){
   const msg = document.getElementById("connMsg");
   msg.className = "hint"; msg.textContent = "Подключение…";
   try {
     const d = await api("/api/list_dbs", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({
+      task_id: editing || "",
       host: document.getElementById("w_host").value,
       port: document.getElementById("w_port").value,
       user: document.getElementById("w_user").value,
@@ -985,7 +1043,7 @@ async function saveTask(){
   const dbs = Array.from(document.querySelectorAll(".dbchk:checked")).map(x => x.value);
   if (!dbs.length) { msg.className="err"; msg.textContent = "Отметьте хотя бы одну базу"; return; }
   const nas = document.getElementById("w_nas").value;
-  if (!nas.startsWith("/volume")) { msg.className="err"; msg.textContent = "Выберите папку на NAS"; step = 2; showStep(); return; }
+  if (!nas.startsWith("/volume")) { msg.className="err"; msg.textContent = "Выберите папку на NAS"; step = 4; showStep(); return; }
   const rep = document.querySelector('input[name=rep]:checked').value;
   const smart = document.querySelector('input[name=rot]:checked').value === "smart";
   const passTyped = document.getElementById("w_pass").value;

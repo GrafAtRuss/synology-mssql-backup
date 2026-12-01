@@ -387,6 +387,23 @@ class H(BaseHTTPRequestHandler):
             q = parse_qs(urlparse(self.path).query)
             self._send(200, list_versions((q.get("dir") or [""])[0], (q.get("db") or [""])[0]))
             return
+        if path == "/api/export":
+            q = parse_qs(urlparse(self.path).query)
+            tid = (q.get("id") or [""])[0]
+            task = task_by_id(tid)
+            if not task:
+                self._send(404, {"ok": False, "error": "Задание не найдено"})
+                return
+            payload = {"kind": "synology-mssql-backup-task", "version": 1, "tasks": [task]}
+            body = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+            safe = re.sub(r"[^0-9A-Za-z._-]+", "_", task.get("name") or "task").strip("._") or "task"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Disposition", 'attachment; filename="MSSQLBackup-%s.json"' % safe)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == "/api/license":
             self._send(200, lic.refresh(False))
             return
@@ -456,10 +473,64 @@ class H(BaseHTTPRequestHandler):
             script = os.path.join(TARGET, "bin/install_sqlcmd.sh")
             try:
                 p = subprocess.run([script], capture_output=True, text=True, timeout=20, env=sql_env())
-                msg = (p.stdout or p.stderr or "sqlcmd входит в состав пакета").strip()
+                err = ((p.stdout or "") + "\n" + (p.stderr or "")).strip()
+                if p.returncode == 0:
+                    msg = "Подключение к Microsoft SQL Server готово. Можно создавать задания."
+                elif "не поддерживается" in err:
+                    msg = "Эта модель NAS не может подключаться к Microsoft SQL Server."
+                elif "не найден" in err:
+                    msg = "Компонент подключения к Microsoft SQL Server не найден. Переустановите пакет."
+                else:
+                    msg = "Не удалось подготовить подключение к Microsoft SQL Server. Перезапустите пакет."
                 self._send(200, {"ok": p.returncode == 0, "msg": msg})
-            except Exception as e:
-                self._send(200, {"ok": False, "msg": str(e)})
+            except Exception:
+                self._send(200, {"ok": False, "msg": "Не удалось подготовить подключение к Microsoft SQL Server. Перезапустите пакет."})
+            return
+        if path == "/api/import":
+            incoming = []
+            if isinstance(data, dict) and data.get("kind") == "synology-mssql-backup-task":
+                if isinstance(data.get("tasks"), list):
+                    incoming = [item for item in data["tasks"] if isinstance(item, dict)]
+                elif isinstance(data.get("task"), dict):
+                    incoming = [data["task"]]
+            if not incoming:
+                self._send(200, {"ok": False, "msg": "Файл не является заданием этого пакета. Экспортируйте его кнопкой «Экспортировать»."})
+                return
+            prev = read_tasks()
+            names = {str(t.get("name") or "") for t in prev}
+            added = []
+            for i, src in enumerate(incoming):
+                item = dict(src)
+                item["id"] = "%s-%s" % (int(time.time() * 1000), i)
+                name = (item.get("name") or item.get("host") or "Задание").strip() or "Задание"
+                if name in names:
+                    base = name
+                    name = base + " (копия)"
+                    n = 2
+                    while name in names:
+                        name = "%s (копия %s)" % (base, n)
+                        n += 1
+                names.add(name)
+                item["name"] = name
+                item["last_status"] = ""
+                item["last_run"] = ""
+                item["last_message"] = ""
+                if not item.get("host") or not item.get("nas_dir"):
+                    self._send(200, {"ok": False, "msg": "В файле нет сервера или папки назначения."})
+                    return
+                added.append(item)
+            merged = prev + added
+            allowed, why = lic.allows_task_list(merged, prev)
+            if not allowed:
+                self._send(200, {"ok": False, "msg": why})
+                return
+            write_tasks(merged)
+            count = len(added)
+            if count == 1:
+                msg = "Задание «%s» добавлено. Проверьте сервер и папку на этом NAS." % added[0]["name"]
+            else:
+                msg = "Добавлено заданий: %s. Проверьте сервер и папки на этом NAS." % count
+            self._send(200, {"ok": True, "msg": msg, "id": added[0]["id"], "count": count})
             return
         if path == "/api/restore":
             bak = os.path.realpath(data.get("bak") or "")

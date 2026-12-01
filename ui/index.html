@@ -105,8 +105,12 @@ input[type=radio] { width:16px; height:16px; max-width:16px; padding:0; margin:0
 input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margin:0; flex:none; }
 .err { color:#c0392b; white-space:pre-wrap; margin-top:8px; }
 .hint { color:var(--muted); margin-top:6px; }
-.step { display:none; }
-.step.on { display:block; }
+.side-foot { border-top:1px solid var(--line); padding:8px 10px; background:#fff; }
+.side-foot button { width:100%; height:30px; border:1px solid #d5d8de; background:#fff; border-radius:3px; color:#333; cursor:pointer; font-size:12px; }
+.side-foot button:hover { background:#f3f4f6; }
+.wiz.sheet { width:880px; height:min(78vh, 680px); display:flex; flex-direction:column; }
+.wiz.sheet iframe { flex:1; border:0; width:100%; background:#fff; }
+.notice-text { margin:0; white-space:pre-wrap; }
 </style>
 </head>
 <body>
@@ -114,13 +118,16 @@ input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margi
   <aside class="side">
     <div class="tb">
       <button class="primary" title="Создать" onclick="openWiz()">+</button>
-      <button title="Восстановить на Microsoft SQL Server" onclick="openRestore()">&#8617;</button>
-      <button title="Удалить задачу" onclick="deleteTask()">&#10005;</button>
+      <button title="Справка" onclick="openHelp()">?</button>
       <button title="Лицензия" onclick="openLicense()">&#128273;</button>
       <button title="Обновить" onclick="reloadAll()">&#8635;</button>
-      <button title="Проверить sqlcmd" onclick="installSql()">&#8681;</button>
+      <button title="Проверить готовность" onclick="installSql()">&#10003;</button>
     </div>
     <div class="tasks" id="taskList"><div class="empty">Нет задач.<br>Нажмите + чтобы создать.</div></div>
+    <div class="side-foot">
+      <button type="button" onclick="document.getElementById('impFile').click()">Импортировать задание</button>
+      <input id="impFile" type="file" accept="application/json,.json" hidden onchange="importTaskFile(this)">
+    </div>
   </aside>
   <section class="main">
     <div class="top">Synology Microsoft SQL Backup & Restore</div>
@@ -294,7 +301,7 @@ input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margi
     <div class="inner">
       <label>Лицензионный ключ</label><input id="lic_key" placeholder="APPL-...." autocomplete="off">
       <div id="licMsg" class="hint"></div>
-      <div class="hint">Серийный номер DSM подставляется сам и на этом шаге не показывается. Сайт проверяется каждый час. Если сайта нет, уже активированная лицензия сохраняется.</div>
+      <div class="hint">Введите ключ, полученный при покупке, и нажмите «Активировать». Номер устройства подставится сам. Если связи с сайтом нет, уже активированная лицензия продолжит работать.</div>
     </div>
     <div class="actions">
       <button class="btn sec" type="button" onclick="closeLicense()">Закрыть</button>
@@ -310,7 +317,7 @@ input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margi
     <div class="inner">
       <label>Серийный номер DSM</label><input id="off_serial" readonly>
       <label>Лицензионный ключ</label><input id="off_key" placeholder="APPL-...." autocomplete="off">
-      <div class="hint">На компьютере с интернетом откройте страницу «Офлайн-активация» на ип-ермаков.рф. Укажите этот ключ, этот серийный номер и приложение mssqlbackup.</div>
+      <div class="hint">Если NAS не подключён к интернету, откройте на любом компьютере страницу «Офлайн-активация» на сайте ип-ермаков.рф. Укажите ключ и серийный номер с этого экрана, выберите это приложение в списке и вставьте сюда полученный код.</div>
       <label>Секретный код</label><textarea id="lic_secret" rows="3" spellcheck="false" placeholder="APPL1...."></textarea>
       <div id="offMsg" class="hint"></div>
     </div>
@@ -318,6 +325,21 @@ input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margi
       <button class="btn sec" type="button" onclick="backToOnline()">Назад</button>
       <button class="btn" type="button" onclick="activateOffline()">Активировать</button>
     </div>
+  </div>
+</div>
+
+<div class="mask" id="nmask">
+  <div class="wiz" style="width:480px">
+    <h2>Сообщение<button type="button" onclick="closeNotice()">×</button></h2>
+    <div class="inner"><p class="notice-text" id="noticeText"></p></div>
+    <div class="actions"><button class="btn" type="button" onclick="closeNotice()">Закрыть</button></div>
+  </div>
+</div>
+
+<div class="mask" id="hmask">
+  <div class="wiz sheet">
+    <h2>Справка<button type="button" onclick="closeHelp()">×</button></h2>
+    <iframe id="helpFrame" title="Справка" src="about:blank"></iframe>
   </div>
 </div>
 
@@ -335,6 +357,41 @@ function esc(s){
   return String(s==null?"":s).replace(/[&<>"']/g, function(c){
     return "&#" + c.charCodeAt(0) + ";";
   });
+}
+function notice(text){
+  document.getElementById("noticeText").textContent = text || "";
+  document.getElementById("nmask").classList.add("on");
+}
+function closeNotice(){ document.getElementById("nmask").classList.remove("on"); }
+function openHelp(){
+  document.getElementById("helpFrame").src = "help/rus/index.html?_ts=" + Date.now();
+  document.getElementById("hmask").classList.add("on");
+}
+function closeHelp(){ document.getElementById("hmask").classList.remove("on"); }
+function exportTask(){
+  const t = tasks.find(x => x.id===selected);
+  if (!t) { notice("Сначала выберите задание."); return; }
+  const a = document.createElement("a");
+  a.href = API + "/api/export?id=" + encodeURIComponent(t.id);
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  notice("Файл задания сохранён в загрузках браузера. Перенесите его на другой NAS с DSM и нажмите «Импортировать задание». Папку с копиями .bak скопируйте отдельно. В файле есть пароли подключения — храните его как пароль.");
+}
+async function importTaskFile(input){
+  const file = input.files && input.files[0];
+  input.value = "";
+  if (!file) return;
+  let data;
+  try { data = JSON.parse(await file.text()); }
+  catch (e) { notice("Это не файл задания. Нужен файл, сохранённый кнопкой «Экспортировать»."); return; }
+  try {
+    const d = await api("/api/import", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(data)});
+    if (!d.ok) { notice(d.msg || "Задание не добавлено."); if ((d.msg||"").indexOf("активац")>=0) openLicense(); return; }
+    await reloadAll();
+    if (d.id) showTask(d.id);
+    notice(d.msg || "Задание добавлено. Проверьте сервер и папку на этом NAS.");
+  } catch(e) { notice(e.message); }
 }
 
 function synoToken(){
@@ -496,7 +553,7 @@ function showTask(id){
   document.getElementById("main").innerHTML =
     '<div class="banner"><div class="badge">&#128337;</div><div style="flex:1"><b>'+esc(t.name||"Задача")+'</b>'+
     '<div class="hint">Последний запуск смотрите в журнале. SQL пишет файл локально, NAS забирает его по SMB.</div>'+
-    '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" onclick="runNow(\''+esc(t.id)+'\')">Резервировать сейчас</button><button class="btn sec" onclick="editTask()">Изменить</button><button class="btn sec" onclick="openRestore()">Восстановить</button><button class="btn sec" onclick="deleteTask()">Удалить</button></div>'+
+    '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" onclick="runNow(\''+esc(t.id)+'\')">Резервировать сейчас</button><button class="btn sec" onclick="editTask()">Изменить</button><button class="btn sec" onclick="openRestore()">Восстановить</button><button class="btn sec" onclick="deleteTask()">Удалить</button><button class="btn sec" onclick="exportTask()">Экспортировать</button></div>'+
     '<div class="prog" id="prog" style="display:none"><div class="prog-top"><span id="progMsg">Ожидание</span><b id="progPct">0%</b></div><div class="prog-track"><div class="prog-bar" id="progBar"></div></div></div></div></div>'+
     '<div class="grid"><div class="card"><h3>Источник</h3><div class="pad kv"><div>Хост</div><div>'+esc(t.host)+':'+esc(t.port)+'</div><div>Базы</div><div>'+esc((t.dbs||[]).join(", ")||"—")+'</div><div>Папка SQL</div><div>'+esc(t.sql_dir)+'</div></div></div>'+
     '<div class="card"><h3>Назначение</h3><div class="pad kv"><div>SMB</div><div>'+esc(t.smb_share||"—")+'</div><div>Папка NAS</div><div>'+esc(t.nas_dir)+'</div><div>Ротация</div><div>'+esc(rotText(t))+'</div><div>Расписание</div><div>'+esc(schedText(t))+'</div></div></div></div>'+
@@ -507,7 +564,7 @@ function showTask(id){
 
 function editTask(){
   const t = tasks.find(x => x.id===selected);
-  if (!t) { alert("Сначала выберите задачу"); return; }
+  if (!t) { notice("Сначала выберите задачу"); return; }
   openWiz(t);
 }
 function paintLicense(){
@@ -681,7 +738,7 @@ async function activateLicense(){
 }
 function openWiz(src){
   if (!src && !lic.activated && tasks.length >= 1) {
-    alert("Без активации можно создать только одно задание.");
+    notice("Без активации можно создать только одно задание.");
     openLicense();
     return;
   }
@@ -820,7 +877,7 @@ function dsmApi(opts){
 async function grantShare(){
   const path = window._nasPath || document.getElementById("w_nas").value || "";
   const m = String(path).match(/^\/volume\d+\/([^/]+)/);
-  if (!m) { alert("Сначала откройте общую папку, например /volume1/MSSQL"); return; }
+  if (!m) { notice("Сначала откройте общую папку, например /volume1/MSSQL"); return; }
   const share = m[1];
   const user = "MSSQLBackup";
   try {
@@ -841,10 +898,10 @@ async function grantShare(){
         compound:[{api:"SYNO.Core.Share.Permission", method:"set", version:1, params: params}]
       }});
     }
-    alert("Пользователю MSSQLBackup выданы права на «" + share + "». Откройте папку ещё раз.");
+    notice("Пользователю MSSQLBackup выданы права на «" + share + "». Откройте папку ещё раз.");
     loadNas(path);
   } catch(e) {
-    alert("Не удалось выдать права автоматически (" + e.message + ").\n\nПанель управления → Общая папка → " + share + " → Изменить → Разрешения → Системные внутренние пользователи → MSSQLBackup → Чтение/запись.");
+    notice("Не удалось выдать права автоматически (" + e.message + ").\n\nПанель управления → Общая папка → " + share + " → Изменить → Разрешения → Системные внутренние пользователи → MSSQLBackup → Чтение/запись.");
   }
 }
 function pickNas(){
@@ -856,15 +913,15 @@ function pickNas(){
 async function createFolder(){
   const name = document.getElementById("newFolder").value.trim();
   const parent = window._nasPath || "";
-  if (!name) { alert("Введите имя папки"); return; }
-  if (parent.indexOf("/volume") !== 0) { alert("Сначала откройте общую папку"); return; }
+  if (!name) { notice("Введите имя папки"); return; }
+  if (parent.indexOf("/volume") !== 0) { notice("Сначала откройте общую папку"); return; }
   try {
     const d = await api("/api/mkdir", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({path: parent, name: name})});
-    if (!d.ok) { alert(d.msg || "Не создано"); return; }
+    if (!d.ok) { notice(d.msg || "Не создано"); return; }
     document.getElementById("newFolder").value = "";
     selectNas(d.path);
     loadNas(parent);
-  } catch(e) { alert(e.message); }
+  } catch(e) { notice(e.message); }
 }
 function closeWiz(){ document.getElementById("mask").classList.remove("on"); }
 function showStep(){
@@ -979,7 +1036,7 @@ async function saveTask(){
 }
 
 async function deleteTask(){
-  if (!selected) { alert("Сначала выберите задачу"); return; }
+  if (!selected) { notice("Сначала выберите задачу"); return; }
   const t = tasks.find(x => x.id===selected);
   if (!confirm("Удалить задачу «" + ((t && t.name) || "") + "»? Файлы .bak на NAS останутся.")) return;
   try {
@@ -988,7 +1045,7 @@ async function deleteTask(){
     selected = null;
     await reloadAll();
     document.getElementById("main").innerHTML = '<div class="banner"><div class="badge">&#128190;</div><div><b>Задача удалена</b><div class="hint">Файлы копий на NAS не трогались.</div></div></div>';
-  } catch(e) { alert(e.message); }
+  } catch(e) { notice(e.message); }
 }
 let rstep = 1;
 function closeRestore(){ document.getElementById("rmask").classList.remove("on"); }
@@ -1000,7 +1057,7 @@ function showRStep(){
 }
 function openRestore(){
   const t = tasks.find(x => x.id===selected);
-  if (!t) { alert("Сначала выберите задачу"); return; }
+  if (!t) { notice("Сначала выберите задачу"); return; }
   rstep = 1;
   document.getElementById("r_host").value = t.host || "";
   document.getElementById("r_port").value = t.port || "1433";
@@ -1031,7 +1088,7 @@ function fmtSize(n){
 }
 async function loadVersions(){
   const picked = document.querySelector("input[name=rdb]:checked");
-  if (!picked) { alert("Выберите базу"); return false; }
+  if (!picked) { notice("Выберите базу"); return false; }
   const t = tasks.find(x => x.id===selected);
   document.getElementById("r_db").value = picked.value;
   const box = document.getElementById("rVerList");
@@ -1052,11 +1109,11 @@ async function loadVersions(){
 function rPrev(){ if(rstep>1){ rstep--; showRStep(); } else closeRestore(); }
 function rNext(){
   if (rstep===1) {
-    if (!document.querySelector("input[name=rdb]:checked")) { alert("Выберите базу"); return; }
+    if (!document.querySelector("input[name=rdb]:checked")) { notice("Выберите базу"); return; }
     loadVersions().then(function(){ rstep=2; showRStep(); });
     return;
   }
-  if (rstep===2 && !document.querySelector("input[name=rver]:checked")) { alert("Выберите дату копии"); return; }
+  if (rstep===2 && !document.querySelector("input[name=rver]:checked")) { notice("Выберите дату копии"); return; }
   if (rstep<4) { rstep++; showRStep(); }
   else startRestore();
 }
@@ -1078,7 +1135,7 @@ async function testRestore(){
 async function startRestore(){
   const msg = document.getElementById("rMsg");
   const picked = document.querySelector("input[name=rver]:checked");
-  if (!picked) { rstep=2; showRStep(); alert("Выберите дату копии"); return; }
+  if (!picked) { rstep=2; showRStep(); notice("Выберите дату копии"); return; }
   const db = document.getElementById("r_db").value.trim();
   if (!db) { msg.className="err"; msg.textContent="Укажите имя базы"; return; }
   msg.className="hint"; msg.textContent="Запуск…";
@@ -1148,15 +1205,15 @@ setInterval(refreshProgress, 2000);
 async function runNow(id, silent){
   try {
     const d = await api("/api/backup", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({id:id})});
-    if (!silent) alert(d.msg || "Запущено");
+    if (!silent) notice(d.msg || "Запущено");
     setTimeout(refreshProgress, 400);
-  } catch(e) { alert(e.message); }
+  } catch(e) { notice(e.message); }
 }
 async function installSql(){
   try {
     const d = await api("/api/install", {method:"POST"});
-    alert(d.msg || "Запущено");
-  } catch(e) { alert("Служба пакета недоступна.\n" + e.message); }
+    notice(d.msg || "Запущено");
+  } catch(e) { notice("Служба пакета недоступна.\n" + e.message); }
 }
 reloadAll();
 </script>

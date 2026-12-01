@@ -21,7 +21,7 @@ export HOME=/var/packages/MSSQLBackup/var
 export USERPROFILE="$HOME"
 mkdir -p "$HOME"
 ln -sfn "$BIN" "$DIR/sqlcmd"
-VER=$("$DIR/$BIN" --version 2>/dev/null | head -n 1)
-echo "sqlcmd из пакета ($ARCH): ${VER:-готов}"
-echo "$(date) sqlcmd готов" >> "$LOG"
+"$DIR/$BIN" --version >>"$LOG" 2>&1 || true
+echo "$(date) подключение к Microsoft SQL Server готово ($ARCH)" >> "$LOG"
+echo "Подключение к Microsoft SQL Server готово"
 exit 0

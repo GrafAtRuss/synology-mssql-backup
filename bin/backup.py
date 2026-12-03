@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import json, os, sys, datetime, subprocess, re, time, threading, fcntl
+import lic
 
 VAR = "/var/packages/MSSQLBackup/var"
 TARGET = "/var/packages/MSSQLBackup/target"
@@ -529,6 +530,7 @@ def parse_filelist(text):
     return rows
 
 def restore_job(job):
+    job = open_task(job)
     bak = os.path.realpath(job.get("bak") or "")
     if not bak.startswith("/volume") or not os.path.isfile(bak):
         raise RuntimeError("файл копии недоступен")
@@ -699,6 +701,147 @@ def _task_from_disk(task):
     return dict(task)
 
 
+_SECRET = ("user", "pass", "cluster_user", "cluster_pass", "smb_user", "smb_pass")
+_prepared = False
+
+
+def book_key():
+    path = os.path.join(VAR, "book.key")
+    try:
+        if os.path.isfile(path) and os.path.getsize(path) >= 32:
+            return open(path, "rb").read()[:32]
+    except OSError:
+        pass
+    key = os.urandom(32)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            os.write(fd, key)
+        finally:
+            os.close(fd)
+        return key
+    except OSError:
+        try:
+            if os.path.isfile(path) and os.path.getsize(path) >= 32:
+                return open(path, "rb").read()[:32]
+        except OSError:
+            pass
+    return key
+
+
+def seal_task(task):
+    out = dict(task or {})
+    key = None
+    for name in _SECRET:
+        value = out.get(name)
+        if value in (None, "", "********"):
+            continue
+        text = str(value)
+        if text.startswith("enc1."):
+            continue
+        if key is None:
+            key = book_key()
+        try:
+            out[name] = "enc1." + lic.aes_seal(text, key)
+        except Exception:
+            pass
+    return out
+
+
+def open_task(task):
+    out = dict(task or {})
+    key = None
+    for name in _SECRET:
+        value = str(out.get(name) or "")
+        if not value.startswith("enc1."):
+            continue
+        if key is None:
+            key = book_key()
+        try:
+            plain = lic.aes_open(value[5:], key)
+        except Exception:
+            plain = None
+        out[name] = plain if plain is not None else ""
+    return out
+
+
+def secrets_opened(raw, opened):
+    for name in _SECRET:
+        token = str((raw or {}).get(name) or "")
+        if token.startswith("enc1.") and not str((opened or {}).get(name) or ""):
+            return False
+    return True
+
+
+def normalize_tasks(tasks):
+    out = []
+    changed = False
+    for task in tasks:
+        dbs = [str(db).strip() for db in (task.get("dbs") or []) if str(db).strip()]
+        if len(dbs) <= 1:
+            if list(task.get("dbs") or []) != dbs:
+                task = dict(task)
+                task["dbs"] = dbs
+                changed = True
+            out.append(task)
+            continue
+        changed = True
+        for index, db in enumerate(dbs):
+            item = dict(task)
+            item["dbs"] = [db]
+            if index:
+                item["id"] = "%s_%s" % (task.get("id"), index)
+                item["name"] = "%s — %s" % (task.get("name") or "Задание", db)
+                item["file_prefix"] = "job" + re.sub(r"\D", "", str(item["id"]))[-12:]
+                item["last_status"] = ""
+                item["last_run"] = ""
+                item["last_message"] = ""
+            out.append(item)
+    return out, changed
+
+
+def _save_tasks(tasks):
+    os.makedirs(VAR, exist_ok=True)
+    lock = open(TASKS + ".lock", "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        tmp = "%s.%s.tmp" % (TASKS, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(tasks, handle, ensure_ascii=False, indent=2)
+        os.replace(tmp, TASKS)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+
+
+def prepare_store():
+    global _prepared
+    if _prepared:
+        return
+    try:
+        with open(TASKS, encoding="utf-8") as handle:
+            tasks = json.load(handle)
+    except Exception:
+        _prepared = True
+        return
+    if not isinstance(tasks, list):
+        _prepared = True
+        return
+    tasks, changed = normalize_tasks(tasks)
+    if changed:
+        try:
+            _save_tasks(tasks)
+        except Exception:
+            pass
+    for task in tasks:
+        try:
+            write_task_book(open_task(task))
+        except Exception:
+            pass
+    _prepared = True
+
+
 def write_task_book(task):
     folder = os.path.realpath(task.get("nas_dir") or "")
     if not folder.startswith("/volume"):
@@ -711,8 +854,8 @@ def write_task_book(task):
     os.makedirs(folder, exist_ok=True)
     payload = {
         "kind": "synology-mssql-backup-task",
-        "version": 2,
-        "task": fresh,
+        "version": 3,
+        "task": seal_task(fresh),
         "archives": collect_archives(folder, fresh),
     }
     dest = os.path.join(folder, book_name(fresh))
@@ -778,6 +921,7 @@ def main():
         if only and str(task.get("id")) != only:
             continue
         name = task.get("name") or task.get("host") or "task"
+        task = open_task(task)
         dbs = task.get("dbs") or []
         use_log(task.get("id"))
         if not mark_running(task.get("id")):

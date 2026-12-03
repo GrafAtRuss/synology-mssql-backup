@@ -418,11 +418,13 @@ def task_by_id(task_id):
 def fill_secret(data, field):
     val = data.get(field) or ""
     if val and val != "********":
+        if str(val).startswith("enc1."):
+            return books.open_task({field: val}).get(field) or ""
         return val
     src = task_by_id(data.get("task_id"))
     if src and src.get(field):
-        return src.get(field)
-    return val
+        return books.open_task(src).get(field) or ""
+    return "" if val == "********" else val
 
 
 def run_sql(host, port, user, password, query, timeout=25):
@@ -463,8 +465,11 @@ def import_folder(directory):
     added = []
     replaced = []
     ready = 0
+    locked = False
     for book in found:
-        src = dict(book.get("task") or {})
+        raw = dict(book.get("task") or {})
+        src = books.open_task(raw)
+        src["_secrets_ok"] = books.secrets_opened(raw, src)
         if not src.get("host") or not src.get("nas_dir"):
             return {"ok": False, "msg": "В файле задания нет сервера или папки назначения."}
         src["nas_dir"] = folder
@@ -504,8 +509,15 @@ def import_folder(directory):
     allowed, why = lic.allows_task_list(merged, prev)
     if not allowed:
         return {"ok": False, "msg": why}
+    skip_book = set()
+    for task in replaced + added:
+        if task.pop("_secrets_ok", True) is False:
+            locked = True
+            skip_book.add(id(task))
     write_tasks(merged)
     for task in replaced + added:
+        if id(task) in skip_book:
+            continue
         try:
             books.write_task_book(task)
         except Exception:
@@ -515,6 +527,8 @@ def import_folder(directory):
         msg = "Задание «%s» подключено. Готовых копий в папке: %s. Их можно восстанавливать сразу." % (touched[0].get("name"), ready)
     else:
         msg = "Подключено заданий: %s. Готовых копий: %s." % (len(touched), ready)
+    if locked:
+        msg += " Логины и пароли из файла на этом NAS не открылись — введите их в задании заново."
     return {"ok": True, "msg": msg, "id": touched[0].get("id"), "count": len(touched), "archives": ready}
 
 
@@ -548,6 +562,10 @@ class H(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/tasks":
             heal_stuck()
+            try:
+                books.prepare_store()
+            except Exception:
+                pass
             safe = []
             for t in read_tasks():
                 c = dict(t)
@@ -621,6 +639,7 @@ class H(BaseHTTPRequestHandler):
             if not isinstance(tasks, list):
                 self._send(400, {"error": "tasks required"})
                 return
+            tasks, _split = books.normalize_tasks(tasks)
             prev = {str(t.get("id")): t for t in read_tasks()}
             allowed, why = lic.allows_task_list(tasks, list(prev.values()))
             if not allowed:

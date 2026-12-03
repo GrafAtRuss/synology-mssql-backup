@@ -165,12 +165,12 @@ input[type=checkbox] { width:16px; height:16px; max-width:16px; padding:0; margi
       <div class="step" id="s2">
         <div class="tree">
           <div class="tree-head">
-            <label><input type="checkbox" id="dbAll" onclick="toggleAll(this)">Базы данных</label>
+            <label>База данных</label>
             <span class="dbcount" id="dbCount"></span>
           </div>
           <div class="tree-body" id="dbList"></div>
         </div>
-        <div class="hint">Отметьте базы этого сервера. Папка и расписание настраиваются в следующих окнах.</div>
+        <div class="hint">Одно задание — одна база. Для другой базы создайте ещё одно задание.</div>
       </div>
       <div class="step" id="s3">
         <label>Папка на SQL Server (локальный диск службы SQL)</label>
@@ -836,7 +836,7 @@ function openWiz(src){
   markRot();
   const known = (src && src.dbs) || [];
   document.getElementById("dbList").innerHTML = known.length
-    ? known.map(db => '<label class="dbrow"><input type="checkbox" class="dbchk" checked value="'+esc(db)+'" onchange="updCount()"><span class="dbico"></span><span class="dbname">'+esc(db)+'</span></label>').join("")
+    ? known.slice(0,1).map(db => '<label class="dbrow"><input type="radio" class="dbchk" name="dbone" checked value="'+esc(db)+'"><span class="dbico"></span><span class="dbname">'+esc(db)+'</span></label>').join("")
     : '<div class="hint" style="padding:12px 16px">Сначала проверьте подключение.</div>';
   updCount();
   document.getElementById("connMsg").textContent = src ? "Пароль можно не менять. «Проверить» обновит список баз." : "";
@@ -1007,25 +1007,19 @@ function renderDbs(dbs) {
     document.getElementById("dbCount").textContent = "";
     return;
   }
-  el.innerHTML = dbs.map(db => '<label class="dbrow"><input type="checkbox" class="dbchk" value="'+esc(db)+'" onchange="updCount()"><span class="dbico"></span><span class="dbname">'+esc(db)+'</span></label>').join("");
+  el.innerHTML = dbs.map(db => '<label class="dbrow"><input type="radio" class="dbchk" name="dbone" '+(dbs.length===1?"checked":"")+' value="'+esc(db)+'"><span class="dbico"></span><span class="dbname">'+esc(db)+'</span></label>').join("");
   updCount();
 }
 function updCount() {
   const all = document.querySelectorAll(".dbchk");
   const n = document.querySelectorAll(".dbchk:checked").length;
-  document.getElementById("dbCount").textContent = all.length ? (n + " / " + all.length) : "";
-  const box = document.getElementById("dbAll");
-  box.checked = all.length > 0 && n === all.length;
-  box.indeterminate = n > 0 && n < all.length;
-}
-function toggleAll(box) {
-  document.querySelectorAll(".dbchk").forEach(c => { c.checked = box.checked; });
-  updCount();
+  const label = document.getElementById("dbCount");
+  if (label) label.textContent = all.length ? (n ? "выбрана 1" : "не выбрана") : "";
 }
 function wizPrev(){ if(step>1){ step--; showStep(); } else closeWiz(); }
 function wizNext(){
   if (step===1) { testConn(); return; }
-  if (step===2 && !document.querySelector(".dbchk:checked")) { notice("Отметьте хотя бы одну базу."); return; }
+  if (step===2 && !document.querySelector(".dbchk:checked")) { notice("Выберите одну базу."); return; }
   if (step===4 && !document.getElementById("w_nas").value.startsWith("/volume")) { notice("Выберите папку на NAS."); return; }
   if (step<6) { step++; showStep(); return; }
   saveTask();
@@ -1046,7 +1040,7 @@ async function testConn(){
     const dbs = d.dbs || [];
     msg.className="hint"; msg.textContent = "Доступно баз: " + dbs.length;
     const picked = new Set(Array.from(document.querySelectorAll(".dbchk:checked")).map(x => x.value));
-    document.getElementById("dbList").innerHTML = dbs.map(db => '<label class="dbrow"><input type="checkbox" class="dbchk" '+(picked.has(db)?'checked':'')+' value="'+esc(db)+'" onchange="updCount()"><span class="dbico"></span><span class="dbname">'+esc(db)+'</span></label>').join("") || '<div class="hint" style="padding:12px 16px">Пользовательских баз не найдено.</div>';
+    document.getElementById("dbList").innerHTML = dbs.map(db => '<label class="dbrow"><input type="radio" class="dbchk" name="dbone" '+((picked.has(db) || dbs.length===1)?'checked':'')+' value="'+esc(db)+'"><span class="dbico"></span><span class="dbname">'+esc(db)+'</span></label>').join("") || '<div class="hint" style="padding:12px 16px">Пользовательских баз не найдено.</div>';
     updCount();
     step = 2; showStep();
   } catch(e) {
@@ -1056,8 +1050,8 @@ async function testConn(){
 
 async function saveTask(){
   const msg = document.getElementById("saveMsg");
-  const dbs = Array.from(document.querySelectorAll(".dbchk:checked")).map(x => x.value);
-  if (!dbs.length) { msg.className="err"; msg.textContent = "Отметьте хотя бы одну базу"; return; }
+  const dbs = Array.from(document.querySelectorAll(".dbchk:checked")).map(x => x.value).slice(0, 1);
+  if (!dbs.length) { msg.className="err"; msg.textContent = "Выберите одну базу"; return; }
   const nas = document.getElementById("w_nas").value;
   if (!nas.startsWith("/volume")) { msg.className="err"; msg.textContent = "Выберите папку на NAS"; step = 4; showStep(); return; }
   const rep = document.querySelector('input[name=rep]:checked').value;
@@ -1152,9 +1146,9 @@ function openRestore(){
   document.getElementById("rMsg").textContent="";
   document.getElementById("rMsg").className="hint";
   const dbs = t.dbs || [];
-  document.getElementById("rTaskHint").textContent = "Задача «" + (t.name || t.host || "") + "». Только базы этого задания.";
+  document.getElementById("rTaskHint").textContent = "Задача «" + (t.name || t.host || "") + "». На следующих шагах можно указать другой сервер.";
   document.getElementById("rDbList").innerHTML = dbs.length
-    ? dbs.map(db => '<label class="dbrow"><input type="radio" name="rdb" value="'+esc(db)+'"><span class="dbico"></span><span class="dbname">'+esc(db)+'</span></label>').join("")
+    ? dbs.map((db, i) => '<label class="dbrow"><input type="radio" name="rdb" '+(dbs.length===1 || i===0 ? "checked" : "")+' value="'+esc(db)+'"><span class="dbico"></span><span class="dbname">'+esc(db)+'</span></label>').join("")
     : '<div class="hint" style="padding:12px 16px">В задаче нет баз.</div>';
   document.getElementById("rVerList").innerHTML = "";
   showRStep();

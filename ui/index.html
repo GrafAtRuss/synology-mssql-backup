@@ -21,6 +21,8 @@ html,body { margin:0; height:100%; font:13px/1.45 "Segoe UI", system-ui, Arial, 
 .st.ok { background:#2eaa4b; color:#fff; }
 .st.bad { background:#e24b3b; color:#fff; }
 .st.run { background:#fff; border:3px solid #d6e8fb; border-top-color:#0576e8; color:transparent; animation:spin .8s linear infinite; }
+.st.pause { background:#fff; border:3px solid #e6a317; color:transparent; }
+.st.stop { background:#8a9099; color:#fff; }
 @keyframes spin { to { transform:rotate(360deg); } }
 .empty { color:var(--muted); text-align:center; padding:36px 16px; }
 .main { flex:1; display:flex; flex-direction:column; min-width:0; }
@@ -47,6 +49,9 @@ pre.log { background:#1e1e1e; color:#d6d6d6; padding:10px; border-radius:4px; ma
 .prog-bar { height:100%; width:0; background:#0576e8; border-radius:5px; transition:width .35s ease; }
 .prog-bar.err { background:#d53b3b; }
 .prog-bar.ok { background:#2f9e44; }
+.prog-bar.pause { background:#e6a317; }
+.prog-bar.stop { background:#8a9099; }
+.prog-acts { display:flex; gap:8px; margin-top:8px; }
 .mask { position:fixed; inset:0; background:rgba(0,0,0,.35); display:none; align-items:center; justify-content:center; z-index:20; }
 .mask.on { display:flex; }
 .wiz { width:760px; max-width:calc(100vw - 32px); background:#fff; border-radius:4px; box-shadow:0 12px 40px rgba(0,0,0,.28); overflow:hidden; display:flex; flex-direction:column; }
@@ -575,22 +580,26 @@ function taskWord(n){
 
 function taskState(t){
   const job = ((live && live.jobs) || []).find(function(j){ return String(j.task_id) === String(t.id); });
-  if (job && job.running) return "run";
+  if (job && job.running) return job.phase === "pause" ? "pause" : "run";
   if (t.last_status === "ok") return "ok";
   if (t.last_status === "error") return "bad";
+  if (t.last_status === "cancel") return "stop";
   if (t.last_status === "run") return "run";
   return "never";
 }
 function stateTitle(t){
   const s = taskState(t);
+  if (s === "pause") return "На паузе";
   if (s === "run") return "Выполняется";
   if (s === "ok") return "Готово без ошибок" + (t.last_run ? ", " + t.last_run : "");
   if (s === "bad") return "Готово с ошибками" + (t.last_run ? ", " + t.last_run : "");
+  if (s === "stop") return "Отменено" + (t.last_run ? ", " + t.last_run : "");
   return "Не выполнялось";
 }
 function stateMark(s){
   if (s === "ok") return "✓";
   if (s === "bad") return "!";
+  if (s === "stop") return "×";
   return "";
 }
 function renderList(){
@@ -611,7 +620,7 @@ function showTask(id){
     '<div class="banner"><div class="badge">&#128337;</div><div style="flex:1"><b>'+esc(t.name||"Задача")+'</b>'+
     '<div class="hint">Последний запуск смотрите в журнале. SQL пишет файл локально, NAS забирает его по SMB.</div>'+
     '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" onclick="runNow(\''+esc(t.id)+'\')">Резервировать сейчас</button><button class="btn sec" onclick="editTask()">Изменить</button><button class="btn sec" onclick="openRestore()">Восстановить</button><button class="btn sec" onclick="deleteTask()">Удалить</button></div>'+
-    '<div class="prog" id="prog" style="display:none"><div class="prog-top"><span id="progMsg">Ожидание</span><b id="progPct">0%</b></div><div class="prog-track"><div class="prog-bar" id="progBar"></div></div></div></div></div>'+
+    '<div class="prog" id="prog" style="display:none"><div class="prog-top"><span id="progMsg">Ожидание</span><b id="progPct">0%</b></div><div class="prog-track"><div class="prog-bar" id="progBar"></div></div><div class="prog-acts" id="progActs" style="display:none"><button class="btn sec" id="pauseBtn" type="button">Пауза</button><button class="btn sec" id="cancelBtn" type="button">Отмена</button></div></div></div></div>'+
     '<div class="grid"><div class="card"><h3>Источник</h3><div class="pad kv"><div>Хост</div><div>'+esc(t.host)+':'+esc(t.port)+'</div><div>Базы</div><div>'+esc((t.dbs||[]).join(", ")||"—")+'</div><div>Папка SQL</div><div>'+esc(t.sql_dir)+'</div></div></div>'+
     '<div class="card"><h3>Назначение</h3><div class="pad kv"><div>SMB</div><div>'+esc(t.smb_share||"—")+'</div><div>Папка NAS</div><div>'+esc(t.nas_dir)+'</div><div>Ротация</div><div>'+esc(rotText(t))+'</div><div>Расписание</div><div>'+esc(schedText(t))+'</div></div></div></div>'+
     '<pre class="log" id="log">Загрузка журнала…</pre>';
@@ -1270,10 +1279,32 @@ async function refreshProgress(){
     const pct = Math.max(0, Math.min(100, Number(job.percent) || 0));
     const bar = document.getElementById("progBar");
     bar.style.width = pct + "%";
-    bar.className = "prog-bar" + (job.phase === "error" ? " err" : (job.phase === "done" && !job.running ? " ok" : ""));
+    bar.className = "prog-bar" + (job.phase === "error" ? " err" : (job.phase === "cancel" ? " stop" : (job.phase === "pause" ? " pause" : (job.phase === "done" && !job.running ? " ok" : ""))));
     document.getElementById("progPct").textContent = pct + "%";
     document.getElementById("progMsg").textContent = job.message || (job.running ? "Выполняется" : "Готово");
+    paintJobControls(job);
   } catch(e) {}
+}
+function paintJobControls(job){
+  const box = document.getElementById("progActs");
+  const btn = document.getElementById("pauseBtn");
+  const cancel = document.getElementById("cancelBtn");
+  if (!box || !btn) return;
+  if (cancel) cancel.onclick = function(){ controlJob("cancel"); };
+  if (!job || !job.running) { box.style.display = "none"; return; }
+  box.style.display = "flex";
+  const paused = job.phase === "pause";
+  btn.textContent = paused ? "Продолжить" : "Пауза";
+  btn.onclick = function(){ controlJob(paused ? "resume" : "pause"); };
+}
+async function controlJob(action){
+  if (!selected) return;
+  if (action === "cancel" && !confirm("Отменить копирование? Незаконченная копия будет удалена.")) return;
+  try {
+    const d = await api("/api/control", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({id: selected, action: action})});
+    if (d && d.ok === false) notice(d.msg || "Не выполнено");
+  } catch(e) { notice(e.message); }
+  setTimeout(refreshProgress, 400);
 }
 setInterval(refreshProgress, 2000);
 

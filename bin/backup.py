@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, sys, datetime, subprocess, re, time, threading, fcntl, hashlib
+import json, os, sys, datetime, subprocess, re, time, threading, fcntl, hashlib, signal
 import lic
 
 VAR = "/var/packages/MSSQLBackup/var"
@@ -7,6 +7,10 @@ TARGET = "/var/packages/MSSQLBackup/target"
 TASKS = os.path.join(VAR, "tasks.json")
 LOG = os.path.join(VAR, "backup.log")
 _log_path = LOG
+_job_id = ""
+_pause_note = "На паузе"
+_paused_total = 0.0
+_control_off = False
 
 def task_log_path(task_id):
     safe = re.sub(r"[^A-Za-z0-9_-]", "_", str(task_id or ""))
@@ -17,7 +21,11 @@ def task_log_path(task_id):
     return os.path.join(folder, safe + ".log")
 
 def use_log(task_id):
-    global _log_path
+    global _log_path, _job_id, _paused_total, _pause_note, _control_off
+    _job_id = str(task_id or "")
+    _paused_total = 0.0
+    _pause_note = "На паузе"
+    _control_off = False
     _log_path = task_log_path(task_id)
 def sqlcmd_bin():
     arch = os.uname().machine
@@ -121,6 +129,8 @@ def notify(text):
 
 def set_status(**kw):
     task_id = str(kw.get("task_id") or "")
+    if kw.get("phase") != "pause" and task_id and control_get(task_id) == "pause":
+        return
     data = {
         "running": bool(kw.get("running")),
         "task_id": task_id,
@@ -140,6 +150,157 @@ def set_status(**kw):
         os.replace(tmp, path)
     except Exception:
         pass
+
+class JobStopped(Exception):
+    pass
+
+
+def control_path(task_id):
+    return os.path.join(VAR, "run", _safe_id(task_id) + ".ctrl")
+
+
+def clear_control(task_id):
+    try:
+        os.remove(control_path(task_id))
+    except OSError:
+        pass
+
+
+def ignore_control():
+    global _control_off
+    _control_off = True
+
+
+def control_get(task_id):
+    try:
+        text = open(control_path(task_id), encoding="utf-8").read().strip().lower()
+    except OSError:
+        return ""
+    if text in ("pause", "cancel"):
+        return text
+    return ""
+
+
+def request_control(task_id, action):
+    action = (action or "").strip().lower()
+    os.makedirs(os.path.join(VAR, "run"), exist_ok=True)
+    path = control_path(task_id)
+    if action == "resume":
+        clear_control(task_id)
+        return True
+    if action not in ("pause", "cancel"):
+        return False
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(action + "\n")
+    os.replace(tmp, path)
+    return True
+
+
+def signal_tree(proc, sig):
+    if proc is None:
+        return
+    try:
+        if proc.poll() is not None:
+            return
+    except Exception:
+        return
+    try:
+        os.killpg(proc.pid, sig)
+    except OSError:
+        try:
+            os.kill(proc.pid, sig)
+        except OSError:
+            pass
+
+
+def note_pause(task_id):
+    path = os.path.join(VAR, "state", _safe_id(task_id) + ".json")
+    data = {}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            loaded = json.load(handle)
+        if isinstance(loaded, dict):
+            data = loaded
+    except Exception:
+        data = {}
+    set_status(
+        running=True,
+        task_id=task_id,
+        db=data.get("db") or "",
+        percent=int(data.get("percent") or 0),
+        phase="pause",
+        message=_pause_note or "На паузе",
+    )
+
+
+def gate(task_id, proc=None):
+    global _paused_total
+    if _control_off:
+        return 0.0
+    task_id = str(task_id or "")
+    if not task_id:
+        return 0.0
+    if control_get(task_id) not in ("pause", "cancel"):
+        return 0.0
+    held = 0.0
+    stopped = False
+    told = False
+    while True:
+        action = control_get(task_id)
+        if action == "cancel":
+            if stopped:
+                signal_tree(proc, signal.SIGCONT)
+            signal_tree(proc, signal.SIGTERM)
+            time.sleep(0.2)
+            signal_tree(proc, signal.SIGKILL)
+            raise JobStopped("Копирование отменено")
+        if action != "pause":
+            if stopped:
+                signal_tree(proc, signal.SIGCONT)
+                log("Продолжение")
+            return held
+        if not told:
+            told = True
+            log("Пауза")
+            try:
+                note_pause(task_id)
+            except Exception:
+                pass
+        if proc is not None and not stopped:
+            try:
+                alive = proc.poll() is None
+            except Exception:
+                alive = False
+            if alive:
+                signal_tree(proc, signal.SIGSTOP)
+                stopped = True
+        time.sleep(0.5)
+        held += 0.5
+        _paused_total += 0.5
+
+
+def _wait_proc(proc, timeout):
+    started = time.time()
+    deadline = started + max(1, int(timeout or 1))
+    noted = started
+    while True:
+        held = gate(_job_id, proc)
+        if held:
+            deadline += held
+            noted += held
+        if proc.poll() is not None:
+            return proc.returncode
+        now = time.time()
+        if now > deadline:
+            signal_tree(proc, signal.SIGCONT)
+            signal_tree(proc, signal.SIGKILL)
+            raise RuntimeError("превышено время ожидания, %d с" % int(timeout or 0))
+        if now - noted >= 20:
+            noted = now
+            log("идёт копирование, прошло %d с" % max(0, int(now - started - _paused_total)))
+        time.sleep(1)
+
 
 def mark(task, db, index, total, frac, phase, message):
     total = max(int(total or 1), 1)
@@ -244,9 +405,24 @@ def smb_run(host, share, user, password, command):
     auth = "%s%%%s" % (user, password) if user else "%"
     env = dict(os.environ, HOME=VAR, USERPROFILE=VAR)
     cmd = [smb, "//%s/%s" % (host, share), "-s", smb_conf(), "-U", auth, "-c", command]
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, env=env)
-    raw = ((p.stdout or "") + "\n" + (p.stderr or "")).strip()
-    return p.returncode, smb_noise(raw), raw
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, start_new_session=True)
+    chunks = []
+
+    def reader():
+        for line in proc.stdout:
+            chunks.append(line.rstrip("\n"))
+
+    threading.Thread(target=reader, daemon=True).start()
+    try:
+        rc = _wait_proc(proc, 3600)
+    finally:
+        if proc.poll() is None:
+            signal_tree(proc, signal.SIGCONT)
+            signal_tree(proc, signal.SIGKILL)
+        time.sleep(0.2)
+    raw = "\n".join(chunks).strip()
+    return rc, smb_noise(raw), raw
 
 def smb_del(unc, user, password, filename):
     host, share, subs = parse_unc(unc)
@@ -324,6 +500,15 @@ def backup_one(task, db, index=0, total=1):
             if "3201" in text or "операционной системы 3" in text.lower() or "cannot find the path" in text.lower():
                 raise RuntimeError("На сервере %s нет пути %s. Создайте эту папку на локальном диске SQL Server и дайте службе SQL право записи, либо укажите уже существующий каталог." % (host, sql_dir))
             raise RuntimeError("BACKUP завершился с кодом %s" % rc)
+    except JobStopped:
+        ignore_control()
+        clear_control(task.get("id"))
+        if unc:
+            try:
+                smb_del(unc, task.get("smb_user") or "", task.get("smb_pass") or "", filename)
+            except Exception as exc:
+                log("Не удалось удалить незаконченный файл: %s" % exc)
+        raise
     except Exception:
         if unc:
             smb_del(unc, task.get("smb_user") or "", task.get("smb_pass") or "", filename)
@@ -331,12 +516,26 @@ def backup_one(task, db, index=0, total=1):
     os.makedirs(nas_dir, exist_ok=True)
     dest = os.path.join(nas_dir, filename)
     if unc:
-        mark(task, db, index, total, 0.86, "copy", "Копирование %s на NAS" % db)
-        smb_get(unc, task.get("smb_user") or "", task.get("smb_pass") or "", filename, dest)
-        log("Файл скопирован на NAS: %s" % dest)
-        smb_del(unc, task.get("smb_user") or "", task.get("smb_pass") or "", filename)
-        mark(task, db, index, total, 0.94, "archive", "Архивация %s" % db)
-        archive_copy(dest)
+        remote_left = True
+        try:
+            mark(task, db, index, total, 0.86, "copy", "Копирование %s на NAS" % db)
+            smb_get(unc, task.get("smb_user") or "", task.get("smb_pass") or "", filename, dest)
+            log("Файл скопирован на NAS: %s" % dest)
+            smb_del(unc, task.get("smb_user") or "", task.get("smb_pass") or "", filename)
+            remote_left = False
+            mark(task, db, index, total, 0.94, "archive", "Архивация %s" % db)
+            archive_copy(dest)
+        except JobStopped:
+            ignore_control()
+            clear_control(task.get("id"))
+            if remote_left:
+                try:
+                    smb_del(unc, task.get("smb_user") or "", task.get("smb_pass") or "", filename)
+                except Exception as exc:
+                    log("Не удалось удалить незаконченный файл: %s" % exc)
+            remove_file(dest)
+            remove_file(dest + ".gz")
+            raise
     else:
         log("SMB-шара не задана. Файл остался на SQL Server: %s" % remote)
     rotate(task, nas_dir, db)
@@ -405,15 +604,37 @@ def smart_keep(files):
 def archive_copy(dest):
     gz = dest + ".gz"
     log("Архивация %s" % os.path.basename(dest))
-    with open(gz, "wb") as out:
-        p = subprocess.run(["gzip", "-c", dest], stdout=out, stderr=subprocess.PIPE, timeout=7200)
-    if p.returncode != 0:
-        if os.path.exists(gz):
-            os.remove(gz)
-        err = (p.stderr or b"").decode("utf-8", "replace")[:300]
-        raise RuntimeError("не удалось заархивировать копию: %s" % err)
-    os.remove(dest)
-    log("Архив на NAS: %s" % os.path.basename(gz))
+    err_path = gz + ".err"
+    proc = None
+    try:
+        with open(gz, "wb") as out, open(err_path, "wb") as err:
+            proc = subprocess.Popen(["gzip", "-c", dest], stdout=out, stderr=err, start_new_session=True)
+            rc = _wait_proc(proc, 7200)
+        if rc != 0:
+            err_txt = ""
+            try:
+                err_txt = open(err_path, "rb").read().decode("utf-8", "replace")[:300]
+            except OSError:
+                pass
+            remove_file(gz)
+            raise RuntimeError("не удалось заархивировать копию: %s" % err_txt)
+        os.remove(dest)
+        log("Архив на NAS: %s" % os.path.basename(gz))
+    except JobStopped:
+        if proc and proc.poll() is None:
+            signal_tree(proc, signal.SIGCONT)
+            signal_tree(proc, signal.SIGKILL)
+        remove_file(gz)
+        remove_file(dest)
+        raise
+    except Exception:
+        if proc and proc.poll() is None:
+            signal_tree(proc, signal.SIGCONT)
+            signal_tree(proc, signal.SIGKILL)
+        remove_file(gz)
+        raise
+    finally:
+        remove_file(err_path)
 
 def unpack_archive(path, on_progress=None):
     if not str(path).lower().endswith(".gz"):
@@ -432,9 +653,10 @@ def unpack_archive(path, on_progress=None):
         with open(raw, "wb") as out, open(err_path, "wb") as err:
             proc = subprocess.Popen(
                 ["gzip", "-dc", path], stdout=out, stderr=err,
-                env=dict(os.environ, HOME=VAR, USERPROFILE=VAR))
+                env=dict(os.environ, HOME=VAR, USERPROFILE=VAR), start_new_session=True)
             last = 0
             while True:
+                held = gate(_job_id, proc)
                 rc = proc.poll()
                 size = os.path.getsize(raw) if os.path.isfile(raw) else 0
                 if on_progress and (size - last >= 64 * 1048576 or rc is not None):
@@ -463,7 +685,8 @@ def unpack_archive(path, on_progress=None):
 
 def run_logged(cmd, timeout, on_line=None):
     env = dict(os.environ, HOME=VAR, USERPROFILE=VAR)
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, start_new_session=True)
     chunks = []
 
     def reader():
@@ -481,19 +704,15 @@ def run_logged(cmd, timeout, on_line=None):
                 except Exception:
                     pass
 
-    threading.Thread(target=reader, daemon=True).start()
-    started = time.time()
-    deadline = started + timeout
-    while True:
-        try:
-            rc = proc.wait(timeout=20)
-            break
-        except subprocess.TimeoutExpired:
-            if time.time() > deadline:
-                proc.kill()
-                raise RuntimeError("превышено время ожидания, %d с" % timeout)
-            log("идёт копирование, прошло %d с" % int(time.time() - started))
-    time.sleep(0.3)
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+    try:
+        rc = _wait_proc(proc, timeout)
+    finally:
+        if proc.poll() is None:
+            signal_tree(proc, signal.SIGCONT)
+            signal_tree(proc, signal.SIGKILL)
+        thread.join(2)
     return rc, "\n".join(chunks)
 
 def smb_put(unc, user, password, local, filename):
@@ -510,9 +729,25 @@ def sql_exec(host, port, user, password, query, timeout=7200):
         raise RuntimeError("sqlcmd не найден в пакете")
     cmd = [sqlcmd, "-S", "%s,%s" % (host, port), "-U", user, "-P", password,
            "-C", "-l", "30", "-b", "-s", "|", "-W", "-h", "-1", "-y", "0", "-Q", query]
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=dict(os.environ, HOME=VAR, USERPROFILE=VAR))
-    out = ((p.stdout or "") + "\n" + (p.stderr or "")).strip()
-    return p.returncode, out
+    env = dict(os.environ, HOME=VAR, USERPROFILE=VAR)
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, start_new_session=True)
+    chunks = []
+
+    def reader():
+        for line in proc.stdout:
+            chunks.append(line.rstrip("\n"))
+
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+    try:
+        rc = _wait_proc(proc, timeout)
+    finally:
+        if proc.poll() is None:
+            signal_tree(proc, signal.SIGCONT)
+            signal_tree(proc, signal.SIGKILL)
+        thread.join(2)
+    return rc, "\n".join(chunks).strip()
 
 def parse_filelist(text):
     rows = []
@@ -629,6 +864,8 @@ def restore_job(job):
                    message="Восстановление завершено: %s" % dbname)
         update_task_result(task_id, "ok", "Восстановление завершено")
     finally:
+        ignore_control()
+        clear_control(task_id)
         if temporary:
             remove_file(local)
         if uploaded and filename:
@@ -891,13 +1128,31 @@ def main():
     if len(sys.argv) > 2 and sys.argv[1] == "--restore":
         req = sys.argv[2]
         task_id = ""
+        held_run = False
         try:
             with open(req, encoding="utf-8") as f:
                 job = json.load(f)
             task_id = job.get("task_id") or ""
             use_log(task_id)
-            restore_job(job)
-            return 0
+            if task_id:
+                if not mark_running(task_id):
+                    log("Задание уже выполняется, восстановление не запущено")
+                    return 1
+                held_run = True
+                clear_control(task_id)
+            try:
+                restore_job(job)
+                return 0
+            except JobStopped:
+                log("Копирование отменено")
+                notify("Восстановление отменено")
+                update_task_result(task_id, "cancel", "Отменено")
+                set_status(running=False, task_id=task_id, percent=0, phase="cancel", message="Отменено")
+                return 0
+            finally:
+                clear_control(task_id)
+                if held_run:
+                    clear_running(task_id)
         except Exception as e:
             log("Ошибка восстановления: %s" % e)
             notify("Ошибка восстановления: %s" % e)
@@ -925,20 +1180,30 @@ def main():
             log("Задание «%s» уже выполняется, повторный запуск пропущен" % name)
             continue
         try:
+            clear_control(task.get("id"))
             log("=== Задача %s ===" % name)
             update_task_result(task.get("id"), "run", "Выполняется")
             set_status(running=True, task_id=task.get("id"), percent=0, phase="start", message="Запуск «%s»" % name)
             task_rc = 0
+            cancelled = False
             if not dbs:
                 task_rc = 1
                 log("В задаче нет баз")
             for i, db in enumerate(dbs):
                 try:
                     backup_one(task, db, i, len(dbs) or 1)
+                except JobStopped:
+                    cancelled = True
+                    break
                 except Exception as e:
                     task_rc = 1
                     log("Ошибка %s: %s" % (db, e))
-            if task_rc:
+            if cancelled:
+                log("Копирование отменено")
+                notify("Задание «%s» отменено" % name)
+                update_task_result(task.get("id"), "cancel", "Отменено")
+                set_status(running=False, task_id=task.get("id"), percent=0, phase="cancel", message="Отменено")
+            elif task_rc:
                 rc = 1
                 log("Готово с ошибками")
                 notify("Задание «%s»: готово с ошибками" % name)
@@ -954,6 +1219,7 @@ def main():
             except Exception as e:
                 log("Не удалось записать файл задания рядом с копиями: %s" % e)
         finally:
+            clear_control(task.get("id"))
             clear_running(task.get("id"))
     return rc
 
